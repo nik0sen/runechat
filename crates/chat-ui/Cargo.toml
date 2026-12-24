@@ -1,0 +1,22 @@
+[package]
+name = "chat-ui"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "GPU-rendered Rune UI views, WGSL shaders, and theming for RuneChat"
+
+[lints]
+workspace = true
+
+[dependencies]
+chat-state.workspace = true
+chrono.workspace = true
+gomuks-client.workspace = true
+mime_guess.workspace = true
+rune.workspace = true
+rune-kit.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+tracing.workspace = true

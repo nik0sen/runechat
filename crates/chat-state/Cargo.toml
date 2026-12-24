@@ -1,0 +1,17 @@
+[package]
+name = "chat-state"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+description = "Matrix timeline, room, space, folder, and bridge state projection for RuneChat"
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono.workspace = true
+gomuks-client.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true

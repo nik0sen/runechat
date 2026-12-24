@@ -1,0 +1,15 @@
+# RuneChat configuration
+# Copy to ~/.config/runechat/config.toml and restrict permissions:
+#   mkdir -p ~/.config/runechat
+#   cp examples/config.toml.example ~/.config/runechat/config.toml
+#   chmod 600 ~/.config/runechat/config.toml
+
+# Local gomuks daemon HTTP/WebSocket endpoint (loopback recommended)
+base_url = "http://127.0.0.1:29325"
+
+# HTTP Basic Auth credentials matching your gomuks web server configuration
+username = "runechat"
+password = "replace-with-a-strong-local-password"
+
+# Pre-filled Matrix homeserver URL on the login screen
+default_homeserver = "https://matrix.org"

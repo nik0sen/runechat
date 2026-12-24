@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=RuneChat
+Comment=Native Wayland Matrix client built with Rune UI over gomuks
+Exec=runechat
+Icon=runechat
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+StartupWMClass=runechat
+Keywords=matrix;chat;messaging;gomuks;whatsapp;

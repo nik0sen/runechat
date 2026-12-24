@@ -1044,48 +1044,56 @@ impl RoomState {
         }
     }
 
+    fn format_event_preview(&self, ev: &MatrixEvent) -> String {
+        let disp = ev
+            .last_edit_rowid
+            .and_then(|r| self.events_by_rowid.get(&r))
+            .unwrap_or(ev);
+        if ev.is_redacted() {
+            return "Message deleted".to_owned();
+        }
+        if ev.decryption_err().is_some() {
+            return "Encrypted message".to_owned();
+        }
+        let raw = disp
+            .local_content
+            .as_ref()
+            .and_then(|l| l.preview_text.as_deref())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| disp.body());
+        let cleaned_raw = strip_forwarded_prefix(raw);
+        let was_fwd = disp.is_forwarded() || cleaned_raw.len() < raw.len();
+        let cleaned = cleaned_raw.trim();
+        let mt = disp.msgtype().unwrap_or("");
+        if cleaned.is_empty() {
+            let kind_label = match mt {
+                "m.image" => "Photo",
+                "m.video" => "Video",
+                "m.audio" => "Voice note",
+                "m.file" => disp.media_filename().unwrap_or("File"),
+                "m.location" => "Location",
+                _ if disp.effective_type() == "m.sticker" => "Sticker",
+                _ => "",
+            };
+            if !kind_label.is_empty() {
+                return if was_fwd {
+                    format!("Forwarded · {kind_label}")
+                } else {
+                    kind_label.to_owned()
+                };
+            }
+        }
+        if !cleaned.is_empty() {
+            return truncate_preview(cleaned, 72);
+        }
+        String::new()
+    }
+
     pub fn preview_line(&self) -> String {
         if let Some(ev) = self.events_by_rowid.get(&self.meta.preview_event_rowid) {
-            let disp = ev
-                .last_edit_rowid
-                .and_then(|r| self.events_by_rowid.get(&r))
-                .unwrap_or(ev);
-            if ev.is_redacted() {
-                return "Message deleted".to_owned();
-            }
-            if ev.decryption_err().is_some() {
-                return "Encrypted message".to_owned();
-            }
-            let raw = disp
-                .local_content
-                .as_ref()
-                .and_then(|l| l.preview_text.as_deref())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| disp.body());
-            let cleaned_raw = strip_forwarded_prefix(raw);
-            let was_fwd = disp.is_forwarded() || cleaned_raw.len() < raw.len();
-            let cleaned = cleaned_raw.trim();
-            let mt = disp.msgtype().unwrap_or("");
-            if cleaned.is_empty() {
-                let kind_label = match mt {
-                    "m.image" => "Photo",
-                    "m.video" => "Video",
-                    "m.audio" => "Voice note",
-                    "m.file" => disp.media_filename().unwrap_or("File"),
-                    "m.location" => "Location",
-                    _ if disp.effective_type() == "m.sticker" => "Sticker",
-                    _ => "",
-                };
-                if !kind_label.is_empty() {
-                    return if was_fwd {
-                        format!("Forwarded · {kind_label}")
-                    } else {
-                        kind_label.to_owned()
-                    };
-                }
-            }
-            if !cleaned.is_empty() {
-                return truncate_preview(cleaned, 72);
+            let line = self.format_event_preview(ev);
+            if !line.is_empty() {
+                return line;
             }
         }
         if let Some(last) = self.projected.last() {
@@ -1100,6 +1108,123 @@ impl RoomState {
             return truncate_preview(label, 72);
         }
         String::new()
+    }
+
+    /// Returns the most recent active reaction if a reaction is the latest activity in the room:
+    /// 1. Any non-redacted `m.reaction` event at or after the latest message's timestamp
+    ///    (including reactions to older messages, surfacing that message's preview snippet).
+    /// 2. Otherwise, any active reaction aggregated on the latest preview message itself
+    ///    (works immediately on cold startup before room hydration).
+    pub fn latest_preview_reaction(&self, own_user_id: &str) -> Option<PreviewReaction> {
+        let preview_ev = self
+            .events_by_rowid
+            .get(&self.meta.preview_event_rowid)
+            .or_else(|| {
+                self.projected
+                    .last()
+                    .and_then(|m| self.events_by_rowid.get(&m.rowid))
+            });
+        let latest_msg_ts = preview_ev
+            .map(|e| e.timestamp)
+            .or_else(|| self.projected.last().map(|m| m.timestamp))
+            .unwrap_or(0);
+        let preview_event_id = preview_ev.map(|e| e.event_id.as_str());
+        let is_dm = self.meta.dm_partner().is_some();
+
+        // 1. Check loaded `m.reaction` events newer than (or concurrent with) the latest message.
+        let mut best_rxn: Option<(&MatrixEvent, &str, Option<&MatrixEvent>)> = None;
+        for ev in self.events_by_rowid.values() {
+            if ev.is_redacted() || ev.effective_type() != "m.reaction" {
+                continue;
+            }
+            if ev.timestamp < latest_msg_ts {
+                continue;
+            }
+            let rel = ev.effective_content().get("m.relates_to");
+            let Some(key) = rel
+                .and_then(|r| r.get("key"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|k| !k.is_empty())
+            else {
+                continue;
+            };
+            let target_id = ev
+                .relates_to
+                .as_deref()
+                .or_else(|| rel.and_then(|r| r.get("event_id")).and_then(Value::as_str));
+            let target_ev = target_id
+                .and_then(|id| self.events_by_id.get(id))
+                .and_then(|rid| self.events_by_rowid.get(rid));
+            if let Some(tev) = target_ev {
+                if tev.is_redacted() {
+                    continue;
+                }
+                // If aggregated reaction counts exist on the target and dropped to 0, this reaction was removed.
+                if !tev.reactions.is_empty() && tev.reactions.get(key).copied().unwrap_or(0) <= 0 {
+                    continue;
+                }
+            }
+            let replace = match best_rxn {
+                None => true,
+                Some((cur, _, _)) => (ev.timestamp, ev.rowid) > (cur.timestamp, cur.rowid),
+            };
+            if replace {
+                best_rxn = Some((ev, key, target_ev));
+            }
+        }
+
+        if let Some((rxn_ev, key, target_ev)) = best_rxn {
+            let from_other = !own_user_id.is_empty() && rxn_ev.sender != own_user_id;
+            let sender_name = if !is_dm && from_other {
+                let raw = self.resolve_member_name(&rxn_ev.sender);
+                let clean = strip_bridge_suffix(&raw, self.bridge.as_ref()).trim().to_owned();
+                if clean.is_empty() { None } else { Some(clean) }
+            } else {
+                None
+            };
+            let target_preview = target_ev.and_then(|tev| {
+                if preview_event_id == Some(tev.event_id.as_str()) {
+                    None
+                } else {
+                    let s = self.format_event_preview(tev);
+                    if s.is_empty() { None } else { Some(s) }
+                }
+            });
+            return Some(PreviewReaction {
+                emoji: key.to_owned(),
+                from_other,
+                target_preview,
+                sender_name,
+            });
+        }
+
+        // 2. Fallback to aggregated reactions on the latest preview event (unhydrated cold start).
+        let pev = preview_ev?;
+        if pev.is_redacted() || pev.reactions.is_empty() {
+            return None;
+        }
+        let mut best_agg: Option<(&str, bool, i64)> = None;
+        for (k, &count) in &pev.reactions {
+            if count <= 0 || k.trim().is_empty() {
+                continue;
+            }
+            let own_cnt = pev.own_reactions.get(k).map_or(0, Vec::len) as i64;
+            let from_other = count > own_cnt;
+            let replace = match best_agg {
+                None => true,
+                Some((bk, bo, bc)) => (from_other, count, bk) > (bo, bc, k.as_str()),
+            };
+            if replace {
+                best_agg = Some((k.as_str(), from_other, count));
+            }
+        }
+        best_agg.map(|(k, from_other, _)| PreviewReaction {
+            emoji: k.to_owned(),
+            from_other,
+            target_preview: None,
+            sender_name: None,
+        })
     }
 
     pub fn update_tags_from_account_data(&mut self) {
@@ -2450,6 +2575,7 @@ impl ChatState {
                     bridge: effective_bridge,
                     bridge_account,
                     preview: r.preview_line(),
+                    preview_reaction: r.latest_preview_reaction(&self.client_state.user_id),
                     time_label: format_sidebar_time_with_today(r.meta.sorting_timestamp, today),
                     sorting_timestamp: r.meta.sorting_timestamp,
                     unread_messages: r.meta.unread_messages,

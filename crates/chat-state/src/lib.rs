@@ -961,4 +961,140 @@ mod tests {
         assert_eq!(ordered_alpha[1].room_id, "!muted_grp:ex"); // Noisy Group
         assert_eq!(ordered_alpha[2].room_id, "!dm_peer:ex"); // Zoe
     }
+
+    #[test]
+    fn sidebar_preview_reaction_tracks_latest_reactions_and_clears_on_new_message() {
+        let mut st = ChatState::default();
+        st.client_state.user_id = "@me:ex".into();
+
+        // 1. Cold-start unhydrated DM where the other person reacted ❤️ to our latest message
+        let mut rooms = HashMap::new();
+        rooms.insert(
+            "!dm:ex".into(),
+            SyncRoom {
+                meta: Some(RoomMeta {
+                    room_id: "!dm:ex".into(),
+                    name: Some("Alice".into()),
+                    dm_user_id: Some("@alice:ex".into()),
+                    preview_event_rowid: 20,
+                    sorting_timestamp: 2000,
+                    ..Default::default()
+                }),
+                events: vec![
+                    serde_json::from_value(json!({
+                        "rowid": 10,
+                        "timeline_rowid": 1,
+                        "room_id": "!dm:ex",
+                        "event_id": "$older",
+                        "sender": "@me:ex",
+                        "type": "m.room.message",
+                        "timestamp": 1000i64,
+                        "content": { "msgtype": "m.text", "body": "Earlier message" }
+                    }))
+                    .unwrap(),
+                    serde_json::from_value(json!({
+                        "rowid": 20,
+                        "timeline_rowid": 2,
+                        "room_id": "!dm:ex",
+                        "event_id": "$latest",
+                        "sender": "@me:ex",
+                        "type": "m.room.message",
+                        "timestamp": 2000i64,
+                        "content": { "msgtype": "m.text", "body": "Glad to help!" },
+                        "reactions": { "❤️": 1 },
+                        "own_reactions": {}
+                    }))
+                    .unwrap(),
+                ],
+                timeline: vec![
+                    TimelineTuple { timeline_rowid: 1, event_rowid: 10 },
+                    TimelineTuple { timeline_rowid: 2, event_rowid: 20 },
+                ],
+                ..Default::default()
+            },
+        );
+        st.apply_sync_complete(SyncComplete {
+            clear_state: true,
+            rooms,
+            ..Default::default()
+        });
+
+        let row = &st.visible_sidebar_rooms()[0];
+        let rxn = row.preview_reaction.as_ref().expect("expected aggregated preview reaction");
+        assert_eq!(rxn.emoji, "❤️");
+        assert!(rxn.from_other);
+        assert_eq!(rxn.target_preview, None);
+
+        // 2. Live `m.reaction` arriving on an OLDER message newer than $latest surfaces that message's snippet
+        let mut live_rxn_rooms = HashMap::new();
+        live_rxn_rooms.insert(
+            "!dm:ex".into(),
+            SyncRoom {
+                events: vec![serde_json::from_value(json!({
+                    "rowid": 25,
+                    "room_id": "!dm:ex",
+                    "event_id": "$rxn_older",
+                    "sender": "@alice:ex",
+                    "type": "m.reaction",
+                    "timestamp": 2500i64,
+                    "relates_to": "$older",
+                    "relation_type": "m.annotation",
+                    "content": {
+                        "m.relates_to": {
+                            "rel_type": "m.annotation",
+                            "event_id": "$older",
+                            "key": "🔥"
+                        }
+                    }
+                }))
+                .unwrap()],
+                ..Default::default()
+            },
+        );
+        st.apply_sync_complete(SyncComplete {
+            rooms: live_rxn_rooms,
+            ..Default::default()
+        });
+        let row2 = &st.visible_sidebar_rooms()[0];
+        let rxn2 = row2.preview_reaction.as_ref().expect("expected live reaction on older msg");
+        assert_eq!(rxn2.emoji, "🔥");
+        assert!(rxn2.from_other);
+        assert_eq!(rxn2.target_preview.as_deref(), Some("Earlier message"));
+
+        // 3. A brand-new message arriving AFTER the reaction clears preview_reaction cleanly
+        let mut new_msg_rooms = HashMap::new();
+        new_msg_rooms.insert(
+            "!dm:ex".into(),
+            SyncRoom {
+                meta: Some(RoomMeta {
+                    room_id: "!dm:ex".into(),
+                    name: Some("Alice".into()),
+                    dm_user_id: Some("@alice:ex".into()),
+                    preview_event_rowid: 30,
+                    sorting_timestamp: 3000,
+                    ..Default::default()
+                }),
+                events: vec![serde_json::from_value(json!({
+                    "rowid": 30,
+                    "timeline_rowid": 3,
+                    "room_id": "!dm:ex",
+                    "event_id": "$newest",
+                    "sender": "@alice:ex",
+                    "type": "m.room.message",
+                    "timestamp": 3000i64,
+                    "content": { "msgtype": "m.text", "body": "See you tomorrow" }
+                }))
+                .unwrap()],
+                timeline: vec![TimelineTuple { timeline_rowid: 3, event_rowid: 30 }],
+                ..Default::default()
+            },
+        );
+        st.apply_sync_complete(SyncComplete {
+            rooms: new_msg_rooms,
+            ..Default::default()
+        });
+        let row3 = &st.visible_sidebar_rooms()[0];
+        assert_eq!(row3.preview, "See you tomorrow");
+        assert_eq!(row3.preview_reaction, None);
+    }
 }

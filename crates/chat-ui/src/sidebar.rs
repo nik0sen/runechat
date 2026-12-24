@@ -1237,10 +1237,48 @@ fn build_room_row(
         .draft_preview
         .as_deref()
         .map(|d| format!("Draft: {d}"));
+    let show_reaction_preview =
+        r.typing_text.is_none() && draft_line.is_none() && r.preview_reaction.is_some();
+    let reaction_sub_line = if show_reaction_preview {
+        r.preview_reaction.as_ref().map(|rxn| {
+            let quoted = rxn
+                .target_preview
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or(r.preview.as_str());
+            if let Some(who) = rxn.sender_name.as_deref() {
+                if quoted.is_empty() {
+                    format!("{who} reacted")
+                } else {
+                    format!("{who} · “{quoted}”")
+                }
+            } else if !rxn.from_other {
+                if quoted.is_empty() {
+                    "You reacted".to_owned()
+                } else {
+                    format!("You · “{quoted}”")
+                }
+            } else if quoted.is_empty() {
+                "Reacted".to_owned()
+            } else {
+                format!("“{quoted}”")
+            }
+        })
+    } else {
+        None
+    };
+
     let (sub_text, sub_color, sub_font) = if let Some(typing) = &r.typing_text {
         (typing.as_str(), pal.blue, TYPE_SUB)
     } else if let Some(dl) = draft_line.as_deref() {
         (dl, pal.accent, TYPE_SUB)
+    } else if let Some(rl) = reaction_sub_line.as_deref() {
+        let rxn_from_other = r.preview_reaction.as_ref().is_some_and(|x| x.from_other);
+        if (is_unread_loud && (!selected || r.marked_unread)) || (rxn_from_other && !r.is_muted) {
+            (rl, pal.fg_mid, ui_style(12.0, 500.0))
+        } else {
+            (rl, pal.fg_muted, TYPE_SUB)
+        }
     } else if !r.preview.is_empty() {
         if is_unread_loud && (!selected || r.marked_unread) {
             (r.preview.as_str(), pal.fg_mid, ui_style(12.0, 550.0))
@@ -1251,19 +1289,50 @@ fn build_room_row(
         ("No messages yet", pal.fg_muted, TYPE_SUB)
     };
 
-    let mut bottom_line = row()
-        .w_full()
-        .min_w(0.0)
-        .gap(6.0)
-        .center_y()
-        .child(
-            text(sub_text)
-                .font(sub_font)
-                .color(sub_color)
-                .truncate()
-                .grow(1.0)
-                .min_w(0.0),
-        );
+    let mut bottom_line = row().w_full().min_w(0.0).gap(5.5).center_y();
+    if show_reaction_preview
+        && let Some(rxn) = &r.preview_reaction
+    {
+        let pill_fill = if rxn.from_other {
+            pal.tint(pal.accent, if pal.dark { 0.16 } else { 0.18 })
+        } else {
+            pal.bg_elevated
+        };
+        let pill_border = if rxn.from_other {
+            pal.tint(pal.accent, if pal.dark { 0.36 } else { 0.42 })
+        } else {
+            pal.border_subtle
+        };
+        let tip = if let Some(who) = rxn.sender_name.as_deref() {
+            format!("{who} reacted {}", rxn.emoji)
+        } else if rxn.from_other {
+            format!("Reacted {}", rxn.emoji)
+        } else {
+            format!("You reacted {}", rxn.emoji)
+        };
+        let mut rxn_pill = el()
+            .key(format!("rxn-preview-{}", r.room_id))
+            .h(17.0)
+            .px(4.5)
+            .center()
+            .radius(8.5)
+            .fill(pill_fill)
+            .border(1.0, pill_border)
+            .transition(Transition::scale(0.68).combined(Transition::opacity()))
+            .transition_motion(motion::POP, motion::SNAP_EXIT)
+            .help(tip)
+            .child(text(&rxn.emoji).font(ui_style(10.5, 500.0)).color(pal.fg));
+        rxn_pill = rxn_pill.continuous_corners();
+        bottom_line = bottom_line.child(rxn_pill);
+    }
+    bottom_line = bottom_line.child(
+        text(sub_text)
+            .font(sub_font)
+            .color(sub_color)
+            .truncate()
+            .grow(1.0)
+            .min_w(0.0),
+    );
 
     if r.is_muted {
         bottom_line = bottom_line.child(ui_icon(&icons::BELL_OFF, 12.0, pal.fg_muted));

@@ -266,6 +266,14 @@ pub struct BridgeAccount {
     pub account_count: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewReaction {
+    pub emoji: String,
+    pub from_other: bool,
+    pub target_preview: Option<String>,
+    pub sender_name: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct SidebarRoomRow {
     pub room_id: String,
@@ -280,6 +288,7 @@ pub struct SidebarRoomRow {
     pub bridge: Option<BridgeKind>,
     pub bridge_account: Option<BridgeAccount>,
     pub preview: String,
+    pub preview_reaction: Option<PreviewReaction>,
     pub time_label: String,
     pub sorting_timestamp: i64,
     pub unread_messages: i64,

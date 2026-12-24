@@ -1310,19 +1310,27 @@ fn build_room_row(
         } else {
             format!("You reacted {}", rxn.emoji)
         };
+        let is_short_emoji = rxn.emoji.chars().count() <= 4;
         let mut rxn_pill = el()
             .key(format!("rxn-preview-{}", r.room_id))
-            .h(17.0)
-            .px(4.5)
             .center()
-            .radius(8.5)
+            .radius(9.5)
             .fill(pill_fill)
             .border(1.0, pill_border)
             .transition(Transition::scale(0.68).combined(Transition::opacity()))
             .transition_motion(motion::POP, motion::SNAP_EXIT)
             .help(tip)
-            .child(text(&rxn.emoji).font(ui_style(10.5, 500.0)).color(pal.fg));
-        rxn_pill = rxn_pill.continuous_corners();
+            .child(
+                // Optical center offset for color emoji glyph metrics (descender + trailing sidebearing)
+                el().pt(1.6)
+                    .pl(0.8)
+                    .child(text(&rxn.emoji).font(ui_style(10.5, 500.0)).color(pal.fg)),
+            );
+        rxn_pill = if is_short_emoji {
+            rxn_pill.size(19.0, 19.0).min_w(19.0).min_h(19.0)
+        } else {
+            rxn_pill.h(19.0).min_w(19.0).px(5.0)
+        };
         bottom_line = bottom_line.child(rxn_pill);
     }
     bottom_line = bottom_line.child(

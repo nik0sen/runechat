@@ -33,7 +33,7 @@ use crate::theme::{
 };
 
 
-fn format_badge_count(n: i64) -> String {
+pub(crate) fn format_badge_count(n: i64) -> String {
     if n > 99 {
         "99+".to_owned()
     } else {

@@ -127,6 +127,9 @@ impl UiState {
         self.loaded_image_lru.push_back(cache_key);
         self.enforce_image_cache_cap();
         self.media_ver = self.media_ver.wrapping_add(1);
+        if self.bubbles.rail_visible {
+            self.sync_bubble_overlays(false);
+        }
     }
 
     /// Keeps decoded image handles bounded so long sessions never accumulate multi-GB RAM.
@@ -474,6 +477,7 @@ impl UiState {
                 });
             }
         }
+        self.queue_bubble_media();
     }
 }
 

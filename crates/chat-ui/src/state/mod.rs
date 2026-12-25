@@ -158,6 +158,7 @@ pub struct UiState {
     toast: Option<String>,
     toast_set_at: Option<Instant>,
     pub window_width: f32,
+    pub bubbles: crate::bubbles::BubbleManager,
     sidebar_cache: RefCell<Option<SidebarDerivedCache>>,
 }
 
@@ -271,6 +272,7 @@ impl UiState {
             toast: None,
             toast_set_at: None,
             window_width: 1280.0,
+            bubbles: crate::bubbles::BubbleManager::default(),
             sidebar_cache: RefCell::new(None),
         }
     }
@@ -322,6 +324,9 @@ impl UiState {
             changed = true;
         }
         if self.poll_video_players(tx) {
+            changed = true;
+        }
+        if self.poll_bubble_timers(tx) {
             changed = true;
         }
         changed

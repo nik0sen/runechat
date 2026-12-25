@@ -121,6 +121,27 @@ pub(super) async fn hydrate_room(client: &GomuksClient, handle: &AppHandle<UiSta
                     tx.scroll_to_bottom("chat-scroll");
                 }
             }
+            if st.bubbles.expanded_room_id.as_deref() == Some(rid.as_str()) {
+                st.chat.ensure_room_projected(&rid);
+                st.bubbles.scroll_bottom_gen = st.bubbles.scroll_bottom_gen.wrapping_add(1);
+                if pending.is_none() && !st.bubbles.card_scrolled_up && st.bubbles.card_focused {
+                    let post_mark_ev = st.chat.rooms.get(&rid).and_then(|r| {
+                        if r.has_numeric_unread() {
+                            r.latest_event_id().map(str::to_owned)
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(ev_id) = post_mark_ev {
+                        let (clear_mu, clear_famedly) =
+                            st.chat.mark_room_read_local(&rid, Some(&ev_id));
+                        st.sync_window_title(tx);
+                        pending = Some((ev_id, clear_mu, clear_famedly));
+                    }
+                }
+                st.bubbles.bump();
+                st.sync_bubble_overlays(false);
+            }
         }
         if let Some(tx_ch) = mark_tx_slot.lock().ok().and_then(|mut g| g.take()) {
             let _ = tx_ch.send(pending);

@@ -91,6 +91,9 @@ impl AudioEngine {
                         st.audio.playing = false;
                         st.audio.position_ms = pos_ms;
                         st.audio_level_live.set(0.0);
+                        if st.bubbles.card_visible {
+                            st.sync_bubble_overlays(false);
+                        }
                     });
                 } else {
                     active.player.set_rate(self.current_speed());
@@ -99,6 +102,9 @@ impl AudioEngine {
                         st.pause_all_videos(None);
                         st.audio.playing = true;
                         st.audio.error = None;
+                        if st.bubbles.card_visible {
+                            st.sync_bubble_overlays(false);
+                        }
                     });
                     self.spawn_ticker(event_id, handle);
                 }
@@ -223,6 +229,9 @@ impl AudioEngine {
                 st.audio_level_live.set(0.0);
                 st.audio_time_live
                     .set(format!("0:00 / {}", chat_state::format_duration_ms(duration_ms)));
+                if st.bubbles.card_visible {
+                    st.sync_bubble_overlays(false);
+                }
             });
             engine.spawn_ticker(event_id, handle);
         });
@@ -258,6 +267,9 @@ impl AudioEngine {
             st.audio.loading = false;
             st.audio.position_ms = 0;
             st.audio_level_live.set(0.0);
+            if st.bubbles.card_visible {
+                st.sync_bubble_overlays(false);
+            }
         });
     }
 
@@ -348,6 +360,9 @@ impl AudioEngine {
                     let needs_view = st.audio.playing != playing;
                     st.audio.playing = playing;
                     st.audio.position_ms = next_pos;
+                    if needs_view && st.bubbles.card_visible {
+                        st.sync_bubble_overlays(false);
+                    }
                     needs_view
                 });
                 if !playing {

@@ -74,6 +74,7 @@ pub fn spawn_theme_watcher(handle: AppHandle<UiState>) {
                     }
                     st.theme = next_theme;
                     st.theme_ver = st.theme_ver.wrapping_add(1);
+                    st.sync_bubble_overlays(false);
                     true
                 });
             }

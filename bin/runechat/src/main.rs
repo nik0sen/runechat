@@ -8,7 +8,10 @@ mod worker;
 
 use std::sync::OnceLock;
 
-use chat_ui::{ThemeConfig, UiAction, UiState, handle_global_key, handle_key_capture, view};
+use chat_ui::{
+    BubbleCardState, BubbleRailState, ThemeConfig, UiAction, UiState, build_card_overlay_spec,
+    build_rail_overlay_spec, handle_global_key, handle_key_capture, load_bubble_settings, view,
+};
 use gomuks_client::GomuksConfig;
 use rune::{
     App, AppSpec, ColorScheme, GpuBudget, ImageCache, ImageLimits, NetworkStatus, Tx, Waker,
@@ -63,12 +66,13 @@ fn main() {
         ..AppSpec::new("RuneChat", (1180.0, 820.0), init_ui_state, view)
     };
 
-    let app = App::new(spec)
+    let mut app = App::new(spec)
         .app_id("runechat")
         .prewarm_shaders(chat_ui::shaders::all_prewarm_shaders())
         .on_key_capture(handle_key_capture)
         .on_focus(|st: &mut UiState, focused: bool, tx: &mut Tx| {
             st.chat.window_focused = focused;
+            st.on_main_window_focus_for_bubbles(focused);
             // Pause animated GIF frame scheduling while unfocused -> 0% idle GPU/CPU burn!
             tx.set_animated_images_paused(!focused);
             let mut marked = false;
@@ -120,10 +124,31 @@ fn main() {
             }
         });
 
+        let initial_bubbles = load_bubble_settings();
+        let rail_overlay = app.overlay(
+            build_rail_overlay_spec(initial_bubbles.edge, initial_bubbles.above_fullscreen),
+            BubbleRailState {
+                main_handle: Some(handle.clone()),
+                ..Default::default()
+            },
+        );
+        let card_overlay = app.overlay(
+            build_card_overlay_spec(initial_bubbles.edge, initial_bubbles.above_fullscreen),
+            BubbleCardState {
+                main_handle: Some(handle.clone()),
+                ..Default::default()
+            },
+        );
+        let card_self = card_overlay.clone();
+        card_overlay.update(move |cs, _| {
+            cs.self_handle = Some(card_self);
+        });
+
         let sink = worker::spawn_backend_worker(config, handle.clone());
         theme_watch::spawn_theme_watcher(handle.clone());
         handle.update(move |st, _| {
             st.action_sink = Some(sink);
+            st.attach_bubble_overlays(rail_overlay, card_overlay);
         });
     }
 

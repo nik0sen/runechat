@@ -134,6 +134,15 @@ impl ChatState {
         {
             self.sidebar_sort = ord;
         }
+        if let Some(arr) = content.get("pinned_bubble_rooms").and_then(Value::as_array) {
+            let mut seen = HashSet::new();
+            let rooms: Vec<String> = arr
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .filter(|r| !r.is_empty() && seen.insert(r.clone()))
+                .collect();
+            self.pinned_bubble_rooms = Some(rooms);
+        }
     }
 
     /// Serializes updated `im.vector.web.settings` preserving all existing Element settings.
@@ -185,6 +194,11 @@ impl ChatState {
             && let Some(map) = obj.as_object_mut()
         {
             map.insert("sidebar_width".to_owned(), serde_json::json!(w.round()));
+        }
+        if let Some(ref rooms) = self.pinned_bubble_rooms
+            && let Some(map) = obj.as_object_mut()
+        {
+            map.insert("pinned_bubble_rooms".to_owned(), serde_json::json!(rooms));
         }
         obj
     }

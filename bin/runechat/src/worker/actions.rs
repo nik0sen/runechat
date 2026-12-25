@@ -83,6 +83,13 @@ pub(super) async fn handle_action(
                 hydrate_room(&client, &handle, &room_id).await;
             }
         }
+        UiAction::HydrateBubbleRoom { room_id } => {
+            rune_notify::remove_group(&room_id);
+            hydrate_room(&client, &handle, &room_id).await;
+        }
+        UiAction::SaveBubbleSettings { settings } => {
+            chat_ui::save_bubble_settings_sync(&settings);
+        }
         UiAction::LoadOlder {
             room_id,
             max_timeline_id,
@@ -92,6 +99,11 @@ pub(super) async fn handle_action(
                     st.chat.apply_paginate(&room_id, resp);
                     st.timeline_key_ver = st.timeline_key_ver.wrapping_add(1);
                     st.queue_visible_media();
+                    if st.bubbles.expanded_room_id.as_deref() == Some(room_id.as_str()) {
+                        st.chat.ensure_room_projected(&room_id);
+                        st.bubbles.bump();
+                        st.sync_bubble_overlays(false);
+                    }
                 });
             }
             Err(e) => {

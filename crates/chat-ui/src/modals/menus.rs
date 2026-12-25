@@ -198,6 +198,7 @@ pub(super) fn build_room_menu(s: &UiState, room_id: &str, pal: &Palette) -> El {
     let is_lp = room.is_low_priority;
     let is_muted = room.is_muted;
     let is_unread = room.has_any_unread();
+    let is_bubbled = s.is_room_bubbled(room_id);
 
     let (mute_label, unmute_label, info_label, leave_label) = if is_dm {
         ("Mute Chat", "Unmute Chat", "Contact Info & Media", "Close Chat…")
@@ -262,6 +263,29 @@ pub(super) fn build_room_menu(s: &UiState, room_id: &str, pal: &Palette) -> El {
             move |st, tx| {
                 st.active_modal = None;
                 st.set_room_marked_unread(&rid_u, true, Some(tx));
+            },
+        ));
+    }
+
+    // 1b. Floating Contact Bubble toggle
+    {
+        let rid_b = rid.clone();
+        card = card.child(menu_row(
+            if is_bubbled {
+                &icons::PICTURE_IN_PICTURE_OFF
+            } else {
+                &icons::PICTURE_IN_PICTURE_2
+            },
+            if is_bubbled {
+                "Remove Floating Bubble"
+            } else {
+                "Float Contact Bubble"
+            },
+            false,
+            pal,
+            move |st, tx| {
+                st.active_modal = None;
+                st.toggle_bubble_room(&rid_b, Some(tx));
             },
         ));
     }

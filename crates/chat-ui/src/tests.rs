@@ -477,3 +477,271 @@ fn voice_note_shader_player_and_waveform_normalization() {
     });
     rt.frame(1.0 / 60.0);
 }
+
+#[test]
+fn bubble_peek_burst_coalescing_and_max_two_cap() {
+    use crate::bubbles::{BubbleManager, BubblePeekKind, BubblePeekSnapshot};
+    use std::time::{Duration, Instant};
+
+    let mut mgr = BubbleManager::default();
+    let t0 = Instant::now();
+
+    // Burst from same contact coalesces in place and increments burst_count.
+    mgr.push_peek(
+        BubblePeekSnapshot {
+            room_id: "!r1:srv".into(),
+            event_id: "$e1".into(),
+            sender_name: "Alex".into(),
+            sender_seed: "@alex:srv".into(),
+            is_group: false,
+            body: "First message".into(),
+            kind: BubblePeekKind::Text,
+            time_label: "10:00".into(),
+            highlight: false,
+            burst_count: 1,
+        },
+        t0,
+    );
+    mgr.push_peek(
+        BubblePeekSnapshot {
+            room_id: "!r1:srv".into(),
+            event_id: "$e2".into(),
+            sender_name: "Alex".into(),
+            sender_seed: "@alex:srv".into(),
+            is_group: false,
+            body: "Second message".into(),
+            kind: BubblePeekKind::Text,
+            time_label: "10:01".into(),
+            highlight: true,
+            burst_count: 1,
+        },
+        t0 + Duration::from_secs(1),
+    );
+    assert_eq!(mgr.peeks.len(), 1);
+    assert_eq!(mgr.peeks[0].burst_count, 2);
+    assert_eq!(mgr.peeks[0].body, "Second message");
+    assert!(mgr.peeks[0].highlight);
+
+    // 2nd and 3rd distinct contacts enforce hard cap of 2 simultaneous peeks (oldest evicted).
+    mgr.push_peek(
+        BubblePeekSnapshot {
+            room_id: "!r2:srv".into(),
+            event_id: "$e3".into(),
+            sender_name: "Sam".into(),
+            sender_seed: "@sam:srv".into(),
+            is_group: false,
+            body: "Hey".into(),
+            kind: BubblePeekKind::Text,
+            time_label: "10:02".into(),
+            highlight: false,
+            burst_count: 1,
+        },
+        t0 + Duration::from_secs(2),
+    );
+    mgr.push_peek(
+        BubblePeekSnapshot {
+            room_id: "!r3:srv".into(),
+            event_id: "$e4".into(),
+            sender_name: "Pat".into(),
+            sender_seed: "@pat:srv".into(),
+            is_group: false,
+            body: "Ping".into(),
+            kind: BubblePeekKind::Text,
+            time_label: "10:03".into(),
+            highlight: false,
+            burst_count: 1,
+        },
+        t0 + Duration::from_secs(3),
+    );
+    assert_eq!(mgr.peeks.len(), 2);
+    assert!(mgr.peeks.iter().all(|p| p.room_id != "!r1:srv"));
+
+    // Hovered peek resists expiration while non-hovered peek expires cleanly.
+    mgr.peeks[0].hovered = true;
+    assert!(mgr.expire_peeks(t0 + Duration::from_secs(20)));
+    assert_eq!(mgr.peeks.len(), 1);
+    assert!(mgr.peeks[0].hovered);
+}
+
+#[test]
+fn bubble_overflow_promotion_and_outside_area_rail_hole_geometry() {
+    use crate::bubbles::{
+        BubbleEdge, BubbleManager, CARD_SHADOW_BLEED, CARD_SURFACE_H, CARD_SURFACE_W,
+        compute_card_outside_area, compute_rail_top_y, rail_stack_height,
+    };
+
+    let mut mgr = BubbleManager::default();
+    mgr.settings.pinned_rooms = (0..7).map(|i| format!("!r{i}:srv")).collect();
+    assert!(!mgr.promote_if_overflowed("!r2:srv"));
+    assert!(mgr.promote_if_overflowed("!r6:srv"));
+    assert_eq!(mgr.settings.pinned_rooms[0], "!r6:srv");
+
+    let rail_top = compute_rail_top_y(1080.0, 0.5, 7);
+    let stack_h = rail_stack_height(7);
+    let area_right = compute_card_outside_area(
+        BubbleEdge::Right,
+        CARD_SURFACE_W,
+        CARD_SURFACE_H,
+        200.0,
+        rail_top,
+        stack_h,
+    );
+    assert_eq!(area_right.holes.len(), 2);
+    assert_eq!(area_right.holes[0], [0.0, 0.0, CARD_SURFACE_W, CARD_SURFACE_H]);
+    assert!((area_right.holes[1][0] - (CARD_SURFACE_W - CARD_SHADOW_BLEED)).abs() < 0.01);
+
+    let area_left = compute_card_outside_area(
+        BubbleEdge::Left,
+        CARD_SURFACE_W,
+        CARD_SURFACE_H,
+        200.0,
+        rail_top,
+        stack_h,
+    );
+    assert!(area_left.holes[1][0] < 0.0, "left-edge rail hole must extend into negative X");
+}
+
+#[test]
+fn bubble_expand_does_not_clobber_selected_room_and_respects_notification_suppression() {
+    let mut st = UiState::new("https://matrix.example.org");
+    st.chat.window_focused = false;
+    st.chat.client_state.user_id = "@me:srv".to_owned();
+    let mut sync = SyncComplete::default();
+    for (rid, name) in [("!main:srv", "Main Room"), ("!pip:srv", "PiP Contact")] {
+        sync.rooms.insert(
+            rid.to_owned(),
+            SyncRoom {
+                meta: Some(RoomMeta {
+                    room_id: rid.to_owned(),
+                    name: Some(name.to_owned()),
+                    sorting_timestamp: 1_700_000_000_000,
+                    unread_messages: 2,
+                    unread_notifications: 2,
+                    ..Default::default()
+                }),
+                timeline: vec![TimelineTuple {
+                    timeline_rowid: 1,
+                    event_rowid: 10,
+                }],
+                events: vec![MatrixEvent {
+                    rowid: 10,
+                    timeline_rowid: 1,
+                    room_id: rid.to_owned(),
+                    event_id: format!("$ev-{rid}"),
+                    sender: "@other:srv".to_owned(),
+                    event_type: "m.room.message".to_owned(),
+                    timestamp: 1_700_000_000_000,
+                    content: json!({ "msgtype": "m.text", "body": "Hello from bubble!" }),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+    }
+    st.chat.apply_sync_complete(sync);
+    let mut tx = Tx::default();
+    st.select_room("!main:srv", &mut tx);
+    st.toggle_bubble_room("!pip:srv", Some(&mut tx));
+
+    // Unfocused with pinned bubble -> rail visible & OS notifications suppressed for !pip:srv
+    assert!(st.bubbles.should_show_rail(false));
+    assert!(st.should_suppress_os_notification("!pip:srv"));
+    assert!(!st.should_suppress_os_notification("!main:srv"));
+
+    // Live sync triggers peek without marking read!
+    let auto_mark = st.handle_live_sync_for_bubbles(&["!pip:srv".to_owned()], &mut tx);
+    assert!(auto_mark.is_none());
+    assert_eq!(st.bubbles.peeks.len(), 1);
+    assert!(st.chat.rooms["!pip:srv"].has_numeric_unread());
+
+    // Expanding PiP bubble must NOT clobber selected_room_id in main window!
+    st.expand_bubble_room("!pip:srv", Some(0));
+    assert_eq!(st.chat.selected_room_id.as_deref(), Some("!main:srv"));
+    assert_eq!(st.bubbles.expanded_room_id.as_deref(), Some("!pip:srv"));
+    assert!(st.bubbles.peeks.is_empty(), "peeks suppress when card expands");
+
+    // Focusing main window with auto_hide_when_focused ON hides rail & collapses card
+    st.chat.window_focused = true;
+    st.on_main_window_focus_for_bubbles(true);
+    assert!(!st.bubbles.should_show_rail(true));
+    assert!(st.bubbles.expanded_room_id.is_none());
+}
+
+#[test]
+fn bubble_rail_and_card_views_render_in_headless_runtime() {
+    let env = Env {
+        system_dark: true,
+        scale: 2.0,
+    };
+    let mut st = UiState::new("https://matrix.example.org");
+    st.chat.window_focused = false;
+    st.chat.client_state.user_id = "@me:srv".to_owned();
+    let mut sync = SyncComplete::default();
+    sync.rooms.insert(
+        "!pip:srv".to_owned(),
+        SyncRoom {
+            meta: Some(RoomMeta {
+                room_id: "!pip:srv".to_owned(),
+                name: Some("Jordan".to_owned()),
+                sorting_timestamp: 1_700_000_000_000,
+                unread_messages: 3,
+                unread_notifications: 3,
+                ..Default::default()
+            }),
+            timeline: vec![TimelineTuple {
+                timeline_rowid: 1,
+                event_rowid: 10,
+            }],
+            events: vec![MatrixEvent {
+                rowid: 10,
+                timeline_rowid: 1,
+                room_id: "!pip:srv".to_owned(),
+                event_id: "$msg1".to_owned(),
+                sender: "@jordan:srv".to_owned(),
+                event_type: "m.room.message".to_owned(),
+                timestamp: 1_700_000_000_000,
+                content: json!({ "msgtype": "m.text", "body": "Ready for launch?" }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    );
+    st.chat.apply_sync_complete(sync);
+    let mut tx = Tx::default();
+    st.toggle_bubble_room("!pip:srv", Some(&mut tx));
+    st.handle_live_sync_for_bubbles(&["!pip:srv".to_owned()], &mut tx);
+
+    let rail_spec = crate::build_rail_overlay_spec(crate::BubbleEdge::Right, false);
+    let rail_state = crate::BubbleRailState {
+        snap: st.build_bubble_rail_snapshot(),
+        ..Default::default()
+    };
+    let mut rail_rt = Runtime::new(rail_state, rail_spec.view, (356.0, 900.0), env);
+    rail_rt.frame(0.0);
+    let rail_keys: Vec<String> = rail_rt.elements().into_iter().filter_map(|e| e.key).collect();
+    assert!(rail_keys.iter().any(|k| k == "bb-disc-!pip:srv"));
+    assert!(rail_keys.iter().any(|k| k == "bb-peek-!pip:srv"));
+
+    st.expand_bubble_room("!pip:srv", Some(0));
+    let card_spec = crate::build_card_overlay_spec(crate::BubbleEdge::Right, false);
+    let card_state = crate::BubbleCardState {
+        theme: st.theme,
+        edge: crate::BubbleEdge::Right,
+        mode: st.build_bubble_card_mode(),
+        ..Default::default()
+    };
+    let mut card_rt = Runtime::new(card_state, card_spec.view, (384.0, 496.0), env);
+    card_rt.frame(0.0);
+    let card_keys: Vec<String> = card_rt.elements().into_iter().filter_map(|e| e.key).collect();
+    assert!(card_keys.iter().any(|k| k == "bubble-chat-card-shell"));
+    assert!(card_keys.iter().any(|k| k == "bubble-composer"));
+    assert!(card_keys.iter().any(|k| k == "bb-msg-$msg1"));
+
+    // Context menu mode renders cleanly too
+    st.open_bubble_context_menu("!pip:srv", Some(0));
+    let menu_mode = st.build_bubble_card_mode();
+    card_rt.update(|cs, _| cs.mode = menu_mode);
+    card_rt.frame(1.0 / 60.0);
+    let menu_keys: Vec<String> = card_rt.elements().into_iter().filter_map(|e| e.key).collect();
+    assert!(menu_keys.iter().any(|k| k == "bubble-context-menu-shell"));
+}

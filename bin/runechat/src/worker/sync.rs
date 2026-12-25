@@ -93,6 +93,7 @@ pub(super) async fn run_server_event_bridge(
             let active_before = st.chat.selected_room_id.clone();
             let mut alerts_out: Vec<NotificationAlert> = Vec::new();
             let mut dismissed_out: Vec<String> = Vec::new();
+            let mut live_bubble_rooms: Vec<String> = Vec::new();
             let mut hydrate_rid: Option<String> = None;
             let mut auto_mark: Option<PendingMarkRead> = None;
 
@@ -128,11 +129,20 @@ pub(super) async fn run_server_event_bridge(
                         changed = true;
                     }
                     ServerEvent::SyncComplete(sync) => {
+                        let is_live_sync = !sync.clear_state && !sync.catchup;
                         let sync_appended_active = active_before.as_deref().is_some_and(|rid| {
                             sync.rooms
                                 .get(rid)
                                 .is_some_and(|sr| !sr.timeline.is_empty())
                         });
+                        let left_rids = sync.left_rooms.clone();
+                        if is_live_sync {
+                            for (rid, sr) in &sync.rooms {
+                                if !sr.timeline.is_empty() && st.bubbles.is_pinned(rid) {
+                                    live_bubble_rooms.push(rid.clone());
+                                }
+                            }
+                        }
                         let dismissed_rids: Vec<String> = sync
                             .rooms
                             .iter()
@@ -141,6 +151,8 @@ pub(super) async fn run_server_event_bridge(
                             .collect();
                         let alerts = st.chat.apply_sync_complete(*sync);
                         st.sync_sidebar_width_from_prefs();
+                        st.sync_bubbles_from_matrix_prefs();
+                        st.prune_left_bubble_rooms(&left_rids);
                         dismissed_out.extend(dismissed_rids);
                         alerts_out.extend(alerts);
                         if sync_appended_active {
@@ -213,6 +225,23 @@ pub(super) async fn run_server_event_bridge(
                 if appended_active && !st.scrolled_up {
                     tx.grow_visible_tail("chat-rows");
                 }
+                if !live_bubble_rooms.is_empty()
+                    && let Some((b_rid, b_eid, b_mu, b_fam)) =
+                        st.handle_live_sync_for_bubbles(&live_bubble_rooms, tx)
+                    && auto_mark.is_none()
+                {
+                    auto_mark = Some(PendingMarkRead {
+                        room_id: b_rid,
+                        event_id: b_eid,
+                        clear_marked_unread: b_mu,
+                        clear_famedly_marked_unread: b_fam,
+                    });
+                }
+                if let Some(exp_rid) = st.bubbles.expanded_room_id.clone() {
+                    st.chat.ensure_room_projected(&exp_rid);
+                }
+                alerts_out.retain(|a| !st.should_suppress_os_notification(&a.room_id));
+                st.sync_bubble_overlays(!live_bubble_rooms.is_empty());
             }
             if !alerts_out.is_empty()
                 || !dismissed_out.is_empty()

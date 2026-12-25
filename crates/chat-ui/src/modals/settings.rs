@@ -232,6 +232,41 @@ pub(super) fn build_settings(
             let show_state = s.chat.show_state_events;
             let notifs = s.chat.notifications_enabled;
             let cur_sort = s.chat.sidebar_sort;
+            let cur_bubble_edge = s.bubbles.settings.edge;
+            let bubble_auto_hide = s.bubbles.settings.auto_hide_when_focused;
+            let bubble_above_fs = s.bubbles.settings.above_fullscreen;
+            let bubble_suppress_os = s.bubbles.settings.suppress_os_notifications;
+            let mut bubble_edge_pills = row().gap(6.0);
+            for edge in [crate::bubbles::BubbleEdge::Left, crate::bubbles::BubbleEdge::Right] {
+                let active = cur_bubble_edge == edge;
+                bubble_edge_pills = bubble_edge_pills.child(
+                    el().px(9.0)
+                        .py(5.0)
+                        .radius(pal.radii.control)
+                        .fill(if active {
+                            pal.tint(pal.accent, 0.2)
+                        } else {
+                            pal.bg_elevated
+                        })
+                        .hover_fill(pal.bg_elevated)
+                        .border(
+                            1.0,
+                            if active {
+                                pal.accent
+                            } else {
+                                pal.border_subtle
+                            },
+                        )
+                        .on_press(move |st: &mut UiState| {
+                            st.set_bubble_edge(edge);
+                        })
+                        .child(
+                            text(edge.label())
+                                .font(TYPE_META)
+                                .color(if active { pal.accent } else { pal.fg_mid }),
+                        ),
+                );
+            }
             let mut sort_pills = row().gap(6.0);
             for ord in [
                 chat_state::SidebarSortOrder::UnreadFirst,
@@ -267,7 +302,11 @@ pub(super) fn build_settings(
                         ),
                 );
             }
-            card = card
+            let prefs_list = col()
+                .w_full()
+                .max_h(440.0)
+                .gap(8.0)
+                .scroll(ScrollSpec::default())
                 .child(
                     col()
                         .w_full()
@@ -327,12 +366,64 @@ pub(super) fn build_settings(
                     col()
                         .w_full()
                         .padding(10.0)
+                        .gap(8.0)
+                        .radius(pal.radii.card)
+                        .fill(pal.bg_mid)
+                        .border(1.0, pal.border_subtle)
+                        .child(
+                            text("Floating contact bubbles")
+                                .font(ui_style(13.0, 600.0))
+                                .color(pal.fg),
+                        )
+                        .child(
+                            text("Screen edge for floating PiP chat heads (you can also drag bubbles vertically or inward to flip edges)")
+                                .font(TYPE_SUB)
+                                .color(pal.fg_muted)
+                                .wrap(),
+                        )
+                        .child(bubble_edge_pills),
+                )
+                .child(toggle_row(
+                    "Auto-hide bubbles when RuneChat is focused",
+                    "Hide floating bubbles while RuneChat is in front; pop them out when you switch away",
+                    bubble_auto_hide,
+                    pal,
+                    |st| {
+                        let next = !st.bubbles.settings.auto_hide_when_focused;
+                        st.set_bubble_auto_hide(next);
+                    },
+                ))
+                .child(toggle_row(
+                    "Show bubbles over fullscreen apps",
+                    "Float bubbles on the Wayland overlay layer even above fullscreen windows",
+                    bubble_above_fs,
+                    pal,
+                    |st| {
+                        let next = !st.bubbles.settings.above_fullscreen;
+                        st.set_bubble_above_fullscreen(next);
+                    },
+                ))
+                .child(toggle_row(
+                    "Suppress OS notifications for visible bubbles",
+                    "Use live peek pills instead of duplicate desktop notifications when a contact is bubbled",
+                    bubble_suppress_os,
+                    pal,
+                    |st| {
+                        let next = !st.bubbles.settings.suppress_os_notifications;
+                        st.set_bubble_suppress_os_notifications(next);
+                    },
+                ))
+                .child(
+                    col()
+                        .w_full()
+                        .padding(10.0)
                         .gap(4.0)
                         .radius(pal.radii.card)
                         .fill(pal.bg_mid)
                         .child(text("KEYBOARD SHORTCUTS").font(TYPE_BADGE).color(pal.accent))
-                        .child(text("Ctrl+K Quick Switcher · Ctrl+F Search · Ctrl+G GIFs · Ctrl+I Room Info · Ctrl+N New Chat · Ctrl+, Settings · Ctrl+B Sidebar · Ctrl+Shift+M Mute · Alt+↑/↓ Switch Room · Alt+Shift+↑/↓ Next Unread · ↑ Edit Last").font(TYPE_SUB).color(pal.fg_muted).wrap()),
+                        .child(text("Ctrl+K Quick Switcher · Ctrl+F Search · Ctrl+G GIFs · Ctrl+I Room Info · Ctrl+N New Chat · Ctrl+, Settings · Ctrl+B Sidebar · Ctrl+Shift+B Float Bubble · Ctrl+Shift+M Mute · Alt+↑/↓ Switch Room · Alt+Shift+↑/↓ Next Unread · ↑ Edit Last").font(TYPE_SUB).color(pal.fg_muted).wrap()),
                 );
+            card = card.child(prefs_list.scroll_bar(kit));
         }
     }
 

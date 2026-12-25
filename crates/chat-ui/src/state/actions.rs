@@ -29,6 +29,12 @@ pub enum UiAction {
         room_id: String,
         needs_hydrate: bool,
     },
+    HydrateBubbleRoom {
+        room_id: String,
+    },
+    SaveBubbleSettings {
+        settings: crate::bubbles::BubbleSettings,
+    },
     LoadOlder {
         room_id: String,
         max_timeline_id: i64,

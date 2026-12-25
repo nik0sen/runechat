@@ -136,6 +136,13 @@ pub(super) fn build_room_row(
             .min_w(0.0),
     );
 
+    if s.is_room_bubbled(&r.room_id) {
+        top_line = top_line.child(
+            el().help("Floating bubble active")
+                .child(ui_icon(&icons::PICTURE_IN_PICTURE_2, 11.5, pal.accent2)),
+        );
+    }
+
     if !r.time_label.is_empty() {
         let (time_font, time_color) = if is_unread_loud && (!selected || r.marked_unread) {
             (mono_style(11.0, 700.0), unread_accent)

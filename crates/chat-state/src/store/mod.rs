@@ -103,6 +103,7 @@ pub struct ChatState {
     pub show_state_events: bool,
     pub sidebar_width: Option<f32>,
     pub sidebar_sort: SidebarSortOrder,
+    pub pinned_bubble_rooms: Option<Vec<String>>,
     pub status_banner: Option<String>,
     pub state_revision: u64,
 }
@@ -141,6 +142,7 @@ impl Default for ChatState {
             show_state_events: true,
             sidebar_width: None,
             sidebar_sort: SidebarSortOrder::UnreadFirst,
+            pinned_bubble_rooms: None,
             status_banner: None,
             state_revision: 0,
         }
@@ -150,6 +152,15 @@ impl Default for ChatState {
 impl ChatState {
     pub fn bump(&mut self) {
         self.state_revision = self.state_revision.wrapping_add(1);
+    }
+
+    /// Ensures a room's projected timeline is up-to-date (used by floating PiP chat cards
+    /// without mutating `selected_room_id`).
+    pub fn ensure_room_projected(&mut self, room_id: &str) {
+        let own_uid = self.client_state.user_id.clone();
+        if let Some(room) = self.rooms.get_mut(room_id) {
+            room.rebuild_projection(&own_uid);
+        }
     }
 
     pub fn set_connection(&mut self, status: ConnectionStatus) {

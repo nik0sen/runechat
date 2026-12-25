@@ -289,6 +289,16 @@ lucide_icon!(
     "circle-dot",
     r#"<circle cx="12" cy="12" r="9.5"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/>"#
 );
+lucide_icon!(
+    PICTURE_IN_PICTURE_2,
+    "picture-in-picture-2",
+    r#"<path d="M21 9V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2h4"/><rect width="10" height="7" x="12" y="13" rx="2"/>"#
+);
+lucide_icon!(
+    PICTURE_IN_PICTURE_OFF,
+    "picture-in-picture-off",
+    r#"<path d="M21 9V6a2 2 0 0 0-2-2H9"/><path d="M2 8v8c0 1.1.9 2 2 2h4"/><rect width="10" height="7" x="12" y="13" rx="2"/><path d="m2 2 20 20"/>"#
+);
 
 // Composer & Media
 lucide_icon!(

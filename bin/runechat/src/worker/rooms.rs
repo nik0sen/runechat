@@ -288,6 +288,7 @@ pub(super) async fn handle_room_action(
                     if st.chat.selected_room_id.as_deref() == Some(room_id.as_str()) {
                         st.chat.selected_room_id = None;
                     }
+                    st.prune_left_bubble_rooms(std::slice::from_ref(&room_id));
                     st.chat.bump();
                 });
             }
@@ -309,6 +310,7 @@ pub(super) async fn handle_room_action(
                         if let Some(r) = st.chat.rooms.get_mut(&room_id) {
                             r.is_muted = muted;
                         }
+                        st.sync_bubble_overlays(false);
                         st.chat.bump();
                         st.sync_window_title(tx);
                     });

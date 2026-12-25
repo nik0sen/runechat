@@ -89,6 +89,10 @@ impl UiState {
                 clear_famedly_marked_unread: had_famedly,
             });
         }
+        if self.bubbles.is_pinned(room_id) {
+            self.bubbles.bump();
+            self.sync_bubble_overlays(false);
+        }
     }
 
     pub fn set_room_marked_unread(&mut self, room_id: &str, unread: bool, tx: Option<&mut Tx>) {
@@ -107,6 +111,10 @@ impl UiState {
             unread,
             clear_famedly,
         });
+        if self.bubbles.is_pinned(room_id) {
+            self.bubbles.bump();
+            self.sync_bubble_overlays(false);
+        }
     }
 
     pub fn select_room(&mut self, room_id: &str, tx: &mut Tx) {

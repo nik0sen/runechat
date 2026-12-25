@@ -21,8 +21,10 @@ pub(super) fn build_room_header(s: &UiState, room: &chat_state::RoomState, pal: 
     let raw_name = room.display_name();
     let name = strip_bridge_suffix(&raw_name, room.bridge.as_ref()).to_owned();
     let topic = room.meta.topic.as_deref().unwrap_or("");
+    let rid_bubble = room.meta.room_id.clone();
     let rid_mute = room.meta.room_id.clone();
     let rid_menu = room.meta.room_id.clone();
+    let is_bubbled = s.is_room_bubbled(&room.meta.room_id);
     let muted = room.is_muted;
     let member_count = room
         .meta
@@ -170,6 +172,26 @@ pub(super) fn build_room_header(s: &UiState, room: &chat_state::RoomState, pal: 
             pal,
         ))
         .child(title_col)
+        .child(
+            icon_btn(
+                "header-bubble-btn",
+                &icons::PICTURE_IN_PICTURE_2,
+                30.0,
+                16.0,
+                is_bubbled,
+                None,
+                pal,
+                move |st: &mut UiState, tx| {
+                    st.toggle_bubble_room(&rid_bubble, Some(tx));
+                },
+            )
+            .help(if is_bubbled {
+                "Remove Floating Bubble"
+            } else {
+                "Float Contact Bubble"
+            })
+            .help_keys(["Ctrl", "Shift", "B"]),
+        )
         .child(
             icon_btn(
                 "header-mute-btn",

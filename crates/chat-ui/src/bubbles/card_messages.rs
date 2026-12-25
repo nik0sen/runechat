@@ -1,0 +1,689 @@
+// SPDX-License-Identifier: LicenseRef-MITNC-1.1
+// Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
+
+use chat_state::{MessageKind, format_duration_ms};
+use rune::{
+    Color, Cursor, El, ScrollFade, ScrollSpec, SurfaceFit, Tx, col, el,
+    row, spacer, text,
+};
+use rune_kit::{Kit, ScrollBar};
+
+use super::rail::build_overlay_avatar;
+use super::{
+    BubbleCardState, BubbleChatSnapshot, BubbleMessageSnapshot,
+};
+use crate::icons::{self, ui_icon};
+use crate::state::UiAction;
+use crate::theme::{Palette, TYPE_BADGE, TYPE_META, mono_style, ui_style};
+
+use super::card::jump_to_main_window;
+pub(super) fn build_card_timeline(
+    s: &BubbleCardState,
+    chat: &BubbleChatSnapshot,
+    pal: &Palette,
+    kit: &Kit,
+) -> El {
+    let mut rows = col().w_full().px(10.0).py(8.0);
+
+    if chat.has_more_history && !chat.messages.is_empty() {
+        let rid_more = chat.room_id.clone();
+        let oldest = chat.oldest_timeline_id;
+        let label = if chat.loading_history {
+            "Loading earlier…"
+        } else {
+            "Load earlier messages"
+        };
+        rows = rows.child(
+            row()
+                .w_full()
+                .pb(8.0)
+                .justify_center()
+                .child(
+                    el().px(9.0)
+                        .py(3.5)
+                        .radius(pal.radii.pill)
+                        .fill(pal.bg_mid)
+                        .hover_fill(pal.bg_elevated)
+                        .border(1.0, pal.border_subtle)
+                        .cursor(Cursor::Pointer)
+                        .on_press(move |cs: &mut BubbleCardState| {
+                            if let Some(max_id) = oldest
+                                && let Some(ref main) = cs.main_handle
+                            {
+                                let rid = rid_more.clone();
+                                main.update(move |st, _| {
+                                    if let Some(r) = st.chat.rooms.get_mut(&rid)
+                                        && !r.loading_history
+                                    {
+                                        r.loading_history = true;
+                                        st.emit(UiAction::LoadOlder {
+                                            room_id: rid.clone(),
+                                            max_timeline_id: max_id,
+                                        });
+                                        st.bubbles.bump();
+                                        st.sync_bubble_overlays(false);
+                                    }
+                                });
+                            }
+                        })
+                        .child(text(label).font(TYPE_BADGE).color(pal.fg_muted)),
+                ),
+        );
+    }
+
+    if chat.messages.is_empty() {
+        rows = rows.child(
+            el().w_full()
+                .py(40.0)
+                .center()
+                .child(
+                    text(if chat.loading_history {
+                        "Loading conversation…"
+                    } else {
+                        "No messages yet"
+                    })
+                    .font(TYPE_META)
+                    .color(pal.fg_muted),
+                ),
+        );
+    } else {
+        for msg in &chat.messages {
+            rows = rows.child(build_compact_message(chat, msg, pal));
+        }
+    }
+
+    let scroll = col()
+        .key("bubble-chat-scroll")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .fill(pal.bg)
+        .scroll(ScrollSpec::stick_bottom())
+        .scroll_margin(16.0)
+        .scroll_fade(ScrollFade::strength(10.0))
+        .on_scroll_tail_gap_if(64.0, |cs: &mut BubbleCardState, far: bool| {
+            let changed = cs.scrolled_up != far;
+            cs.scrolled_up = far;
+            if changed && let Some(ref main) = cs.main_handle {
+                main.update(move |st, _| {
+                    st.bubbles.card_scrolled_up = far;
+                    if !far
+                        && st.bubbles.card_focused
+                        && let Some(rid) = st.bubbles.expanded_room_id.clone()
+                        && st
+                            .chat
+                            .rooms
+                            .get(&rid)
+                            .is_some_and(|r| r.has_numeric_unread())
+                    {
+                        st.mark_room_read(&rid, None);
+                    }
+                });
+            }
+            changed
+        })
+        .child(rows)
+        .scroll_bar(kit);
+
+    let mut stack = el().w_full().grow(1.0).min_h(0.0).child(scroll);
+
+    if s.scrolled_up {
+        let lbl = if chat.unread_below > 0 {
+            format!("{} new ↓", chat.unread_below)
+        } else {
+            "Latest ↓".to_owned()
+        };
+        stack = stack.child(
+            el().pin(None, None, Some(10.0), Some(8.0))
+                .px(9.0)
+                .py(4.0)
+                .radius(pal.radii.pill)
+                .fill(pal.accent)
+                .cursor(Cursor::Pointer)
+                .shadow(3.0, 10.0, pal.tint(Color::BLACK, 0.35))
+                .on_press(|cs: &mut BubbleCardState, tx: &mut Tx| {
+                    cs.scrolled_up = false;
+                    tx.scroll_to_bottom("bubble-chat-scroll");
+                    if let Some(ref main) = cs.main_handle {
+                        main.update(|st, _| {
+                            st.bubbles.card_scrolled_up = false;
+                        });
+                    }
+                })
+                .child(text(lbl).font(mono_style(10.5, 750.0)).color(pal.on_accent())),
+        );
+    }
+
+    stack
+}
+
+fn build_compact_message(
+    chat: &BubbleChatSnapshot,
+    msg: &BubbleMessageSnapshot,
+    pal: &Palette,
+) -> El {
+    let mut wrap = col().w_full().key(format!("bb-msg-{}", msg.event_id));
+
+    if let Some(ref date_label) = msg.show_date_divider {
+        wrap = wrap.child(
+            row()
+                .w_full()
+                .py(6.0)
+                .gap(8.0)
+                .center_y()
+                .child(el().grow(1.0).h(1.0).fill(pal.border_subtle))
+                .child(text(date_label).font(TYPE_BADGE).color(pal.fg_muted))
+                .child(el().grow(1.0).h(1.0).fill(pal.border_subtle)),
+        );
+    }
+
+    let top_gap = if msg.grouped_with_prev { 2.5 } else { 8.0 };
+    let r_base = if pal.radii.card <= 0.5 {
+        0.0
+    } else {
+        pal.radii.card.max(8.0)
+    };
+    let r_tail = if r_base <= 0.5 {
+        0.0
+    } else if msg.last_in_group {
+        2.5
+    } else {
+        r_base
+    };
+    let corners = if msg.is_own {
+        [r_base, r_base, r_tail, r_base]
+    } else {
+        [r_base, r_base, r_base, r_tail]
+    };
+
+    let (bubble_fill, bubble_border) = if msg.is_own {
+        (
+            pal.tint(pal.accent, if pal.dark { 0.16 } else { 0.14 }),
+            pal.tint(pal.accent, if pal.dark { 0.34 } else { 0.32 }),
+        )
+    } else {
+        (pal.bg_mid, pal.border_subtle)
+    };
+
+    let mut content = col().gap(3.0).min_w(0.0);
+
+    // Optional reply quote strip inside bubble
+    if let Some(ref rep) = msg.reply_to {
+        let rep_sender = if rep.sender_name.is_empty() {
+            "Reply"
+        } else {
+            rep.sender_name.as_str()
+        };
+        let rep_body = if rep.preview.is_empty() {
+            "Message"
+        } else {
+            rep.preview.as_str()
+        };
+        content = content.child(
+            col()
+                .w_full()
+                .pl(7.0)
+                .pr(4.0)
+                .py(2.0)
+                .radius(pal.radii.micro)
+                .fill(pal.tint(pal.bg, 0.45))
+                .border_sides([0.0, 0.0, 0.0, 2.0], pal.accent2)
+                .child(
+                    text(format!("{rep_sender}: {rep_body}"))
+                        .font(ui_style(11.0, 500.0))
+                        .color(pal.fg_muted)
+                        .truncate(),
+                ),
+        );
+    }
+
+    // Message body by kind
+    if msg.is_redacted {
+        content = content.child(
+            text("Message deleted")
+                .font(ui_style(12.5, 450.0).italic())
+                .color(pal.fg_muted),
+        );
+    } else {
+        content = content.child(build_compact_message_body(chat, msg, pal));
+    }
+
+    // Compact footer meta (time + edited + read ticks)
+    let mut meta = row().gap(4.0).center_y().justify_end();
+    if msg.is_edited {
+        meta = meta.child(text("edited").font(mono_style(9.5, 500.0)).color(pal.fg_muted));
+    }
+    if let Some(ref err) = msg.send_error {
+        meta = meta.child(
+            text("failed")
+                .font(mono_style(9.5, 700.0))
+                .color(pal.red)
+                .help(err.as_str()),
+        );
+    } else if msg.is_pending_send {
+        meta = meta.child(text("…").font(mono_style(9.5, 500.0)).color(pal.fg_muted));
+    } else if !msg.time_label.is_empty() {
+        meta = meta.child(
+            text(&msg.time_label)
+                .font(mono_style(9.5, 500.0))
+                .color(pal.fg_muted),
+        );
+    }
+    if msg.is_own && !msg.is_pending_send && msg.send_error.is_none() {
+        meta = meta.child(ui_icon(
+            if msg.is_read_by_other {
+                &icons::CHECK_CHECK
+            } else {
+                &icons::CHECK
+            },
+            11.0,
+            if msg.is_read_by_other {
+                pal.blue
+            } else {
+                pal.fg_muted
+            },
+        ));
+    }
+    content = content.child(meta);
+
+    let bubble_el = el()
+        .max_w(256.0)
+        .px(10.0)
+        .py(6.5)
+        .corners(corners)
+        .fill(bubble_fill)
+        .border(1.0, bubble_border)
+        .child(content);
+
+    // Minimal 2-button hover action pill (`👍` quick-react + Reply)
+    let rid_react = chat.room_id.clone();
+    let eid_react = msg.event_id.clone();
+    let own_thumbs_id = msg
+        .reactions
+        .iter()
+        .find(|r| r.key == "👍")
+        .and_then(|r| r.own_event_id.clone());
+    let eid_reply = msg.event_id.clone();
+    let sender_reply = msg.sender_name.clone();
+    let preview_reply: String = msg
+        .media_caption
+        .as_deref()
+        .unwrap_or(&msg.body)
+        .chars()
+        .take(64)
+        .collect();
+
+    let hover_actions = if !msg.is_redacted {
+        Some(
+            row()
+                .gap(2.0)
+                .px(3.0)
+                .py(2.0)
+                .radius(pal.radii.control)
+                .fill(pal.bg_elevated)
+                .border(1.0, pal.border_subtle)
+                .group_opacity(0.0, 1.0)
+                .child(
+                    el().size(20.0, 20.0)
+                        .center()
+                        .radius(pal.radii.micro)
+                        .hover_fill(pal.bg_mid)
+                        .cursor(Cursor::Pointer)
+                        .on_press(move |cs: &mut BubbleCardState| {
+                            if let Some(ref main) = cs.main_handle {
+                                let rid = rid_react.clone();
+                                let eid = eid_react.clone();
+                                let own_id = own_thumbs_id.clone();
+                                main.update(move |st, _| {
+                                    st.emit(UiAction::ToggleReaction {
+                                        room_id: rid,
+                                        target_event_id: eid,
+                                        emoji: "👍".to_owned(),
+                                        own_reaction_event_id: own_id,
+                                    });
+                                });
+                            }
+                        })
+                        .child(text("👍").font(ui_style(11.0, 500.0))),
+                )
+                .child(
+                    el().size(20.0, 20.0)
+                        .center()
+                        .radius(pal.radii.micro)
+                        .hover_fill(pal.bg_mid)
+                        .cursor(Cursor::Pointer)
+                        .on_press(move |cs: &mut BubbleCardState, tx: &mut Tx| {
+                            tx.focus("bubble-composer", false);
+                            if let Some(ref main) = cs.main_handle {
+                                let eid = eid_reply.clone();
+                                let snd = sender_reply.clone();
+                                let prev = preview_reply.clone();
+                                main.update(move |st, _| {
+                                    st.bubbles.reply_to = Some((eid, snd, prev));
+                                    st.bubbles.bump();
+                                    st.sync_bubble_overlays(false);
+                                });
+                            }
+                        })
+                        .child(ui_icon(&icons::REPLY, 11.5, pal.fg_mid)),
+                ),
+        )
+    } else {
+        None
+    };
+
+    // Group sender header for non-own messages in group chats
+    let mut msg_col = col().min_w(0.0);
+    if chat.is_group && !msg.is_own && !msg.grouped_with_prev {
+        msg_col = msg_col.child(
+            text(&msg.sender_name)
+                .font(ui_style(11.0, 650.0))
+                .color(pal.sender_color(&msg.sender))
+                .pl(2.0)
+                .pb(2.0),
+        );
+    }
+
+    let mut line = row().gap(5.0).center_y();
+    if msg.is_own {
+        line = line.child(spacer());
+        if let Some(acts) = hover_actions {
+            line = line.child(acts);
+        }
+        line = line.child(bubble_el);
+    } else {
+        if chat.is_group {
+            if !msg.grouped_with_prev {
+                line = line.child(build_overlay_avatar(
+                    msg.sender_avatar.as_ref(),
+                    &msg.sender_name,
+                    &msg.sender,
+                    20.0,
+                    pal,
+                ));
+            } else {
+                line = line.child(el().w(20.0).min_w(20.0));
+            }
+        }
+        line = line.child(bubble_el);
+        if let Some(acts) = hover_actions {
+            line = line.child(acts);
+        }
+        line = line.child(spacer());
+    }
+
+    msg_col = msg_col.child(line);
+
+    // Compact reaction pills below bubble
+    if !msg.reactions.is_empty() {
+        let mut rxn_row = row().w_full().flex_wrap().gap(4.0).pt(3.0);
+        if msg.is_own {
+            rxn_row = rxn_row.justify_end();
+        } else if chat.is_group {
+            rxn_row = rxn_row.pl(25.0);
+        }
+        for rxn in &msg.reactions {
+            let rid = chat.room_id.clone();
+            let eid = msg.event_id.clone();
+            let key = rxn.key.clone();
+            let own_id = rxn.own_event_id.clone();
+            let own_reacted = rxn.own_event_id.is_some();
+            rxn_row = rxn_row.child(
+                row()
+                    .px(5.5)
+                    .py(1.5)
+                    .gap(3.0)
+                    .center_y()
+                    .radius(pal.radii.pill)
+                    .fill(if own_reacted {
+                        pal.tint(pal.accent, 0.18)
+                    } else {
+                        pal.bg_elevated
+                    })
+                    .border(
+                        1.0,
+                        if own_reacted {
+                            pal.accent
+                        } else {
+                            pal.border_subtle
+                        },
+                    )
+                    .cursor(Cursor::Pointer)
+                    .on_press(move |cs: &mut BubbleCardState| {
+                        if let Some(ref main) = cs.main_handle {
+                            let rid = rid.clone();
+                            let eid = eid.clone();
+                            let key = key.clone();
+                            let own_id = own_id.clone();
+                            main.update(move |st, _| {
+                                st.emit(UiAction::ToggleReaction {
+                                    room_id: rid,
+                                    target_event_id: eid,
+                                    emoji: key,
+                                    own_reaction_event_id: own_id,
+                                });
+                            });
+                        }
+                    })
+                    .child(text(&rxn.key).font(ui_style(11.5, 500.0)))
+                    .child(
+                        text(rxn.count.to_string())
+                            .font(mono_style(9.5, 700.0))
+                            .color(if own_reacted {
+                                pal.accent
+                            } else {
+                                pal.fg_mid
+                            }),
+                    ),
+            );
+        }
+        msg_col = msg_col.child(rxn_row);
+    }
+
+    wrap.pt(top_gap).hover_group().child(msg_col)
+}
+
+fn build_compact_message_body(
+    chat: &BubbleChatSnapshot,
+    msg: &BubbleMessageSnapshot,
+    pal: &Palette,
+) -> El {
+    let rid_open = chat.room_id.clone();
+    match msg.kind {
+        MessageKind::Image | MessageKind::Sticker => {
+            let mut c = col().gap(4.0);
+            if let Some(ref im) = msg.media_image
+                && let Some([iw, ih]) = im.size()
+            {
+                let max_w = 220.0f32;
+                let max_h = 156.0f32;
+                let scale = (max_w / iw.max(1) as f32)
+                    .min(max_h / ih.max(1) as f32)
+                    .min(1.0);
+                let dw = (iw as f32 * scale).max(60.0);
+                let dh = (ih as f32 * scale).max(48.0);
+                c = c.child(
+                    el().size(dw, dh)
+                        .radius(pal.radii.control)
+                        .clip_corners([pal.radii.control; 4])
+                        .fill(pal.bg_elevated)
+                        .cursor(Cursor::Pointer)
+                        .on_press(move |cs: &mut BubbleCardState| {
+                            jump_to_main_window(cs, rid_open.clone());
+                        })
+                        .pixels_fit(im.pixels(), SurfaceFit::Fit),
+                );
+            } else {
+                c = c.child(compact_media_chip(
+                    if matches!(msg.kind, MessageKind::Sticker) {
+                        &icons::SPARKLES
+                    } else {
+                        &icons::IMAGE
+                    },
+                    pal.blue,
+                    msg.media_filename.as_deref().unwrap_or("Photo"),
+                    rid_open,
+                    pal,
+                ));
+            }
+            if let Some(ref cap) = msg.media_caption
+                && !cap.trim().is_empty()
+            {
+                c = c.child(
+                    text(cap)
+                        .font(ui_style(12.5, 450.0))
+                        .color(pal.fg)
+                        .wrap()
+                        .wrap_anywhere(),
+                );
+            }
+            c
+        }
+        MessageKind::Audio => {
+            let eid = msg.event_id.clone();
+            let mxc = msg.media_mxc.clone().unwrap_or_default();
+            let enc = msg.media_encrypted;
+            let keys = msg.media_keys.clone();
+            let mime = msg.media_mimetype.clone();
+            let fname = msg.media_filename.clone();
+            let dur_txt = msg
+                .media_duration_ms
+                .map(format_duration_ms)
+                .unwrap_or_else(|| "Voice".to_owned());
+            row()
+                .w(214.0)
+                .h(34.0)
+                .px(8.0)
+                .gap(8.0)
+                .center_y()
+                .radius(pal.radii.control)
+                .fill(pal.bg_elevated)
+                .border(
+                    1.0,
+                    if msg.is_audio_active {
+                        pal.accent
+                    } else {
+                        pal.border_subtle
+                    },
+                )
+                .child(
+                    el().size(24.0, 24.0)
+                        .center()
+                        .radius(12.0)
+                        .fill(pal.accent)
+                        .cursor(Cursor::Pointer)
+                        .on_press(move |cs: &mut BubbleCardState| {
+                            if !mxc.is_empty()
+                                && let Some(ref main) = cs.main_handle
+                            {
+                                let eid = eid.clone();
+                                let mxc = mxc.clone();
+                                let keys = keys.clone();
+                                let mime = mime.clone();
+                                let fname = fname.clone();
+                                main.update(move |st, _| {
+                                    st.emit(UiAction::ToggleAudio {
+                                        event_id: eid,
+                                        mxc,
+                                        encrypted: enc,
+                                        keys,
+                                        mimetype: mime,
+                                        filename: fname,
+                                    });
+                                });
+                            }
+                        })
+                        .child(ui_icon(
+                            if msg.is_audio_playing {
+                                &icons::PAUSE_FILLED
+                            } else {
+                                &icons::PLAY_FILLED
+                            },
+                            11.5,
+                            pal.on_accent(),
+                        )),
+                )
+                .child(
+                    el().grow(1.0)
+                        .h(3.0)
+                        .radius(1.5)
+                        .fill(if msg.is_audio_active {
+                            pal.tint(pal.accent, 0.45)
+                        } else {
+                            pal.border_strong
+                        }),
+                )
+                .child(text(dur_txt).font(mono_style(10.5, 600.0)).color(pal.fg_mid))
+        }
+        MessageKind::Video => compact_media_chip(
+            &icons::FILM,
+            pal.purple,
+            msg.media_caption
+                .as_deref()
+                .or(msg.media_filename.as_deref())
+                .unwrap_or("Video"),
+            rid_open,
+            pal,
+        ),
+        MessageKind::File => compact_media_chip(
+            &icons::FILE_TEXT,
+            pal.orange,
+            msg.media_filename.as_deref().unwrap_or("Attachment"),
+            rid_open,
+            pal,
+        ),
+        MessageKind::Location => compact_media_chip(
+            &icons::MAP_PIN,
+            pal.red,
+            "Shared location",
+            rid_open,
+            pal,
+        ),
+        MessageKind::Poll => compact_media_chip(
+            &icons::BAR_CHART_2,
+            pal.accent,
+            &msg.body,
+            rid_open,
+            pal,
+        ),
+        _ => text(&msg.body)
+            .font(ui_style(13.0, 450.0))
+            .color(pal.fg)
+            .wrap()
+            .wrap_anywhere(),
+    }
+}
+
+fn compact_media_chip(
+    ic: &'static rune::Icon,
+    tint: Color,
+    label: &str,
+    room_id: String,
+    pal: &Palette,
+) -> El {
+    row()
+        .w_full()
+        .px(8.0)
+        .py(6.0)
+        .gap(7.0)
+        .center_y()
+        .radius(pal.radii.control)
+        .fill(pal.bg_elevated)
+        .hover_fill(pal.bg_sidebar)
+        .border(1.0, pal.border_subtle)
+        .cursor(Cursor::Pointer)
+        .on_press(move |cs: &mut BubbleCardState| {
+            jump_to_main_window(cs, room_id.clone());
+        })
+        .child(ui_icon(ic, 14.0, tint))
+        .child(
+            text(label)
+                .font(ui_style(12.0, 550.0))
+                .color(pal.fg)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        )
+        .child(ui_icon(&icons::ARROW_UP_RIGHT, 12.0, pal.fg_muted))
+}
+

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.1
 // Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 
+pub mod bubbles;
 pub mod composer;
 pub mod icons;
 pub mod login;
@@ -18,6 +19,11 @@ use rune::{
 };
 use rune_kit::{TooltipAppearance, TooltipStyle};
 
+pub use bubbles::{
+    BUBBLE_PEEK_WAKE, BubbleCardState, BubbleEdge, BubbleRailState, BubbleSettings,
+    build_card_overlay_spec, build_rail_overlay_spec, load_bubble_settings,
+    save_bubble_settings_sync,
+};
 pub use state::{
     ActionSink, ActiveModal, AudioPlaybackUi, EmojiPickerTarget, GIF_DEBOUNCE_WAKE, GifItem,
     GifPickerState, GifTab, InlineVideoPlayer, LightboxState, MediaFilter, MemberInspectState,
@@ -93,6 +99,12 @@ pub fn handle_key_capture(s: &mut UiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             ',' => {
                 s.open_settings();
+                return true;
+            }
+            'b' if ev.mods.shift => {
+                if let Some(rid) = s.chat.selected_room_id.clone() {
+                    s.toggle_bubble_room(&rid, Some(tx));
+                }
                 return true;
             }
             'b' => {

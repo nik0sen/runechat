@@ -1,0 +1,258 @@
+// SPDX-License-Identifier: LicenseRef-MITNC-1.1
+// Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
+
+
+use chat_state::strip_bridge_suffix;
+use rune::{
+    El,
+    col, el, row, text,
+};
+
+use crate::icons::{self, icon_btn, ui_icon};
+use crate::sidebar::build_avatar;
+use crate::state::{
+    ActiveModal, RightDrawerTab, RoomInfoSection, UiAction, UiState,
+};
+use crate::theme::{
+    Palette, TYPE_BADGE, TYPE_SUB, TYPE_TITLE,
+};
+
+pub(super) fn build_room_header(s: &UiState, room: &chat_state::RoomState, pal: &Palette) -> El {
+    let raw_name = room.display_name();
+    let name = strip_bridge_suffix(&raw_name, room.bridge.as_ref()).to_owned();
+    let topic = room.meta.topic.as_deref().unwrap_or("");
+    let rid_mute = room.meta.room_id.clone();
+    let rid_menu = room.meta.room_id.clone();
+    let muted = room.is_muted;
+    let member_count = room
+        .meta
+        .lazy_load_summary
+        .as_ref()
+        .and_then(|s| s.joined_member_count)
+        .unwrap_or(room.members.len() as i64);
+
+    let mut title_row = row()
+        .w_full()
+        .gap(6.0)
+        .center_y()
+        .min_w(0.0)
+        .child(
+            text(&name)
+                .font(TYPE_TITLE)
+                .color(pal.fg)
+                .truncate()
+                .min_w(0.0),
+        );
+
+    if room.is_favourite {
+        title_row = title_row.child(ui_icon(&icons::STAR_FILLED, 12.0, pal.yellow));
+    }
+
+    let room_bridge_acc = s.chat.bridge_account_for_room(&room.meta.room_id);
+    let effective_bridge = room
+        .bridge
+        .as_ref()
+        .or_else(|| room_bridge_acc.as_ref().map(|(b, _)| b));
+    if let Some(bridge) = effective_bridge {
+        let acc = room_bridge_acc
+            .as_ref()
+            .filter(|(b, _)| b == bridge)
+            .map(|(_, a)| a);
+        let bc = pal.bridge_account_color(bridge, acc);
+        let badge_text = match acc.filter(|a| a.account_count > 1) {
+            Some(a) => format!("{} · {}", bridge.label(), a.label),
+            None => bridge.label().to_owned(),
+        };
+        title_row = title_row.child(
+            el().px(5.0)
+                .py(1.5)
+                .radius(pal.radii.micro)
+                .fill(pal.tint(bc, 0.16))
+                .child(text(badge_text).font(TYPE_BADGE).color(bc)),
+        );
+    } else if room.is_whatsapp_bot_room() {
+        title_row = title_row.child(
+            el().px(5.0)
+                .py(1.5)
+                .radius(pal.radii.micro)
+                .fill(pal.tint(pal.green, 0.18))
+                .child(text("MAUTRIX WA BOT").font(TYPE_BADGE).color(pal.green)),
+        );
+    }
+
+    if room.meta.is_encrypted() {
+        title_row = title_row.child(
+            row()
+                .px(5.0)
+                .py(1.5)
+                .gap(3.0)
+                .center_y()
+                .radius(pal.radii.micro)
+                .fill(pal.tint(pal.green, 0.12))
+                .child(ui_icon(&icons::LOCK, 10.0, pal.green))
+                .child(text("E2EE").font(TYPE_BADGE).color(pal.green)),
+        );
+    }
+
+    if let Some(timer_ms) = room.disappearing_timer_ms {
+        let label = format_disappearing_timer(timer_ms);
+        title_row = title_row.child(
+            row()
+                .px(5.0)
+                .py(1.5)
+                .gap(3.0)
+                .center_y()
+                .radius(pal.radii.micro)
+                .fill(pal.tint(pal.purple, 0.16))
+                .child(ui_icon(&icons::TIMER, 11.0, pal.purple))
+                .child(text(label).font(TYPE_BADGE).color(pal.purple)),
+        );
+    }
+
+    let sub_line = if !topic.is_empty() {
+        topic.to_owned()
+    } else if member_count > 2 {
+        format!("{member_count} members")
+    } else {
+        String::new()
+    };
+
+    let mut title_col = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(1.0)
+        .on_press(|st: &mut UiState| st.toggle_room_info(RoomInfoSection::Overview))
+        .child(title_row);
+    if !sub_line.is_empty() {
+        title_col = title_col.child(
+            text(sub_line)
+                .font(TYPE_SUB)
+                .color(pal.fg_muted)
+                .truncate()
+                .min_w(0.0),
+        );
+    }
+
+    let info_open = s.right_drawer == RightDrawerTab::RoomInfo;
+    let search_open = s.right_drawer == RightDrawerTab::Search;
+
+    row()
+        .key("room-header")
+        .w_full()
+        .h(52.0)
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .fill(pal.bg)
+        .border_sides([0.0, 0.0, 1.0, 0.0], pal.border_subtle)
+        .child(
+            icon_btn(
+                "toggle-sidebar-btn",
+                &icons::PANEL_LEFT,
+                30.0,
+                16.0,
+                s.sidebar_collapsed,
+                None,
+                pal,
+                |st: &mut UiState, _| {
+                    st.sidebar_collapsed = !st.sidebar_collapsed;
+                },
+            )
+            .help("Toggle Sidebar")
+            .help_keys(["Ctrl", "B"]),
+        )
+        .child(build_avatar(
+            s,
+            room.meta.avatar.as_deref(),
+            &name,
+            &room.meta.room_id,
+            30.0,
+            pal,
+        ))
+        .child(title_col)
+        .child(
+            icon_btn(
+                "header-mute-btn",
+                if muted { &icons::BELL_OFF } else { &icons::BELL },
+                30.0,
+                16.0,
+                muted,
+                if muted { Some(pal.orange) } else { None },
+                pal,
+                move |st, _| {
+                    st.emit(UiAction::ToggleMute {
+                        room_id: rid_mute.clone(),
+                        muted: !muted,
+                    });
+                },
+            )
+            .help(if muted { "Unmute Room" } else { "Mute Room" })
+            .help_keys(["Ctrl", "Shift", "M"]),
+        )
+        .child(
+            icon_btn(
+                "header-search-btn",
+                &icons::SEARCH,
+                30.0,
+                16.0,
+                search_open,
+                None,
+                pal,
+                |st, tx| {
+                    if st.right_drawer == RightDrawerTab::Search {
+                        st.close_search();
+                    } else {
+                        st.open_search(tx);
+                    }
+                },
+            )
+            .help("Search Messages")
+            .help_keys(["Ctrl", "F"]),
+        )
+        .child(
+            icon_btn(
+                "header-info-btn",
+                &icons::INFO,
+                30.0,
+                16.0,
+                info_open,
+                None,
+                pal,
+                |st, _| {
+                    st.toggle_room_info(RoomInfoSection::Overview);
+                },
+            )
+            .help("Room Info & Media")
+            .help_keys(["Ctrl", "I"]),
+        )
+        .child(
+            icon_btn(
+                "header-menu-btn",
+                &icons::ELLIPSIS,
+                30.0,
+                16.0,
+                false,
+                None,
+                pal,
+                move |st, _| {
+                    st.context_anchor = None;
+                    st.active_modal = Some(ActiveModal::RoomMenu {
+                        room_id: rid_menu.clone(),
+                    });
+                },
+            )
+            .help("Room Actions"),
+        )
+}
+
+fn format_disappearing_timer(ms: i64) -> String {
+    let secs = ms / 1000;
+    if secs < 3600 {
+        format!("{}m", (secs / 60).max(1))
+    } else if secs < 86_400 {
+        format!("{}h", secs / 3600)
+    } else {
+        format!("{}d", secs / 86_400)
+    }
+}
+

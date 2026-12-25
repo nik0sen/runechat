@@ -1,0 +1,537 @@
+// SPDX-License-Identifier: LicenseRef-MITNC-1.1
+// Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
+
+use std::collections::{HashMap, HashSet};
+
+use gomuks_client::{LocationInfo, MatrixEvent};
+use serde_json::Value;
+
+use super::{RoomState, truncate_preview};
+use crate::html::{
+    is_big_emoji_text, matrix_html_to_markdown, strip_forwarded_prefix, strip_plain_reply_fallback,
+};
+use crate::model::*;
+
+impl RoomState {
+    pub fn rebuild_projection(&mut self, own_user_id: &str) {
+        self.sort_and_dedup_timeline();
+
+        // Precompute thread reply counts & poll responses across all known events in the room
+        let mut thread_counts: HashMap<String, usize> = HashMap::new();
+        // poll_id -> (sender_user_id -> (timestamp, Vec<answer_id>))
+        let mut poll_votes: HashMap<String, HashMap<String, (i64, Vec<String>)>> = HashMap::new();
+        let mut poll_ended: HashSet<String> = HashSet::new();
+
+        for ev in self.events_by_rowid.values() {
+            if ev.is_redacted() {
+                continue;
+            }
+            let et = ev.effective_type();
+            if ev.relation_type.as_deref() != Some("m.replace")
+                && et == "m.room.message"
+                && let Some(root_id) = ev.thread_root()
+            {
+                *thread_counts.entry(root_id.to_owned()).or_insert(0) += 1;
+            }
+            if et == "org.matrix.msc3381.poll.response" || et == "m.poll.response" {
+                if let Some((poll_id, answers)) = ev.poll_response_info() {
+                    let entry = poll_votes
+                        .entry(poll_id.to_owned())
+                        .or_default()
+                        .entry(ev.sender.clone())
+                        .or_insert((i64::MIN, Vec::new()));
+                    if ev.timestamp >= entry.0 {
+                        *entry = (ev.timestamp, answers);
+                    }
+                }
+            } else if (et == "org.matrix.msc3381.poll.end" || et == "m.poll.end")
+                && let Some(poll_id) = ev.relates_to.as_deref().or_else(|| {
+                    ev.effective_content()
+                        .get("m.relates_to")
+                        .and_then(|r| r.get("event_id"))
+                        .and_then(Value::as_str)
+                })
+            {
+                poll_ended.insert(poll_id.to_owned());
+            }
+        }
+
+        // Compute latest read receipt event_id per other user
+        let mut latest_receipt_per_user: HashMap<String, (i64, String)> = HashMap::new();
+        for (ev_id, recs) in &self.receipts {
+            for r in recs {
+                if r.user_id == own_user_id {
+                    continue;
+                }
+                let entry = latest_receipt_per_user
+                    .entry(r.user_id.clone())
+                    .or_insert((i64::MIN, String::new()));
+                if r.timestamp >= entry.0 {
+                    *entry = (r.timestamp, ev_id.clone());
+                }
+            }
+        }
+        let mut receipts_by_event: HashMap<String, Vec<ReadReceiptBadge>> = HashMap::new();
+        for (uid, (_, ev_id)) in latest_receipt_per_user {
+            receipts_by_event
+                .entry(ev_id)
+                .or_default()
+                .push(ReadReceiptBadge {
+                    display_name: self.resolve_member_name(&uid),
+                    avatar_mxc: self.resolve_member_avatar(&uid),
+                    user_id: uid,
+                });
+        }
+
+        let pinned_set: HashSet<&str> = self.pinned_event_ids.iter().map(String::as_str).collect();
+        let fully_read = self
+            .unread_divider_event_id
+            .as_deref()
+            .or(self.fully_read_event_id.as_deref());
+        let today = chrono::Local::now().date_naive();
+
+        let mut out = Vec::with_capacity(self.timeline_order.len());
+        let mut prev_sender: Option<String> = None;
+        let mut prev_ts: i64 = 0;
+        let mut prev_date = String::new();
+        let mut prev_was_fully_read = false;
+
+        for &(tid, eid) in &self.timeline_order {
+            let Some(ev) = self.events_by_rowid.get(&eid) else {
+                continue;
+            };
+            // Skip pure relation events (edits, reactions, redactions, poll votes)
+            let et = ev.effective_type();
+            if matches!(
+                et,
+                "m.reaction"
+                    | "m.room.redaction"
+                    | "org.matrix.msc3381.poll.response"
+                    | "m.poll.response"
+                    | "org.matrix.msc3381.poll.end"
+                    | "m.poll.end"
+            ) {
+                continue;
+            }
+            if ev.relation_type.as_deref() == Some("m.replace") {
+                continue;
+            }
+            // Display messages, stickers, polls, undecryptable events, and notable state events
+            let is_displayable = matches!(
+                et,
+                "m.room.message"
+                    | "m.sticker"
+                    | "org.matrix.msc3381.poll.start"
+                    | "m.poll.start"
+                    | "m.room.encrypted"
+                    | "m.room.name"
+                    | "m.room.topic"
+                    | "m.room.tombstone"
+            );
+            if !is_displayable {
+                continue;
+            }
+
+            let mut msg = self.project_single_event(
+                ev,
+                tid,
+                own_user_id,
+                &thread_counts,
+                &poll_votes,
+                &poll_ended,
+                &receipts_by_event,
+                &pinned_set,
+                prev_sender.as_deref(),
+                prev_ts,
+                &prev_date,
+                today,
+            );
+            if prev_was_fully_read && !msg.is_own {
+                msg.unread_marker_above = true;
+                msg.grouped_with_prev = false;
+                // Re-mix revision so timeline memo invalidates when divider state flips
+                msg.revision = msg.revision.wrapping_mul(0x100000001b3) ^ 0x9e37_79b9_7f4a_7c15;
+                prev_was_fully_read = false;
+            }
+            if fully_read == Some(msg.event_id.as_str()) {
+                prev_was_fully_read = true;
+            }
+            prev_date = msg.date_label.clone();
+            if matches!(msg.kind, MessageKind::StateSummary) {
+                prev_sender = None;
+            } else {
+                prev_sender = Some(msg.sender.clone());
+                prev_ts = msg.timestamp;
+            }
+            out.push(msg);
+        }
+
+        self.projected = out;
+        self.timeline_revision = self.timeline_revision.wrapping_add(1);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn project_single_event(
+        &self,
+        ev: &MatrixEvent,
+        tid: i64,
+        own_user_id: &str,
+        thread_counts: &HashMap<String, usize>,
+        poll_votes: &HashMap<String, HashMap<String, (i64, Vec<String>)>>,
+        poll_ended: &HashSet<String>,
+        receipts_by_event: &HashMap<String, Vec<ReadReceiptBadge>>,
+        pinned_set: &HashSet<&str>,
+        prev_sender: Option<&str>,
+        prev_ts: i64,
+        prev_date: &str,
+        today: chrono::NaiveDate,
+    ) -> TimelineMessage {
+        let edit_ev = ev
+            .last_edit_rowid
+            .and_then(|r| self.events_by_rowid.get(&r));
+        let display_ev = edit_ev.unwrap_or(ev);
+        let is_edited = edit_ev.is_some();
+
+        let beeper = ev.beeper_profile();
+        let sender_name = beeper
+            .as_ref()
+            .and_then(|b| b.displayname.clone())
+            .unwrap_or_else(|| self.resolve_member_name(&ev.sender));
+        let sender_avatar = beeper
+            .and_then(|b| b.avatar_url)
+            .or_else(|| self.resolve_member_avatar(&ev.sender));
+
+        let has_reply_rel = ev.reply_to_event_id().is_some();
+        let mut is_forwarded = ev.is_forwarded() || display_ev.is_forwarded();
+        let mut has_spoiler = false;
+        let mut location: Option<LocationInfo> = None;
+        let mut poll: Option<PollProjection> = None;
+
+        let et = display_ev.effective_type();
+        let (kind, body, markdown_body) = if ev.is_redacted() {
+            (
+                MessageKind::Redacted,
+                "Message deleted".to_owned(),
+                "*Message deleted*".to_owned(),
+            )
+        } else if ev.decryption_err().is_some()
+            || (ev.is_encrypted_envelope() && ev.decrypted.is_none())
+        {
+            (
+                MessageKind::DecryptionError,
+                "Unable to decrypt message".to_owned(),
+                "*Unable to decrypt message*".to_owned(),
+            )
+        } else if et == "m.sticker" {
+            let b = display_ev.body().to_owned();
+            (MessageKind::Sticker, b.clone(), b)
+        } else if et == "org.matrix.msc3381.poll.start" || et == "m.poll.start" {
+            if let Some(pinfo) = display_ev.poll_start_info() {
+                let votes_map = poll_votes.get(&ev.event_id);
+                let mut total_votes = 0usize;
+                let answers: Vec<PollAnswerProjection> = pinfo
+                    .answers
+                    .iter()
+                    .map(|a| {
+                        let mut count = 0usize;
+                        let mut own_voted = false;
+                        if let Some(vm) = votes_map {
+                            for (voter, (_, chosen)) in vm {
+                                if chosen.iter().any(|c| c == &a.id) {
+                                    count += 1;
+                                    if voter == own_user_id {
+                                        own_voted = true;
+                                    }
+                                }
+                            }
+                        }
+                        total_votes += count;
+                        PollAnswerProjection {
+                            id: a.id.clone(),
+                            text: a.text.clone(),
+                            votes: count,
+                            own_voted,
+                        }
+                    })
+                    .collect();
+                let q = pinfo.question.clone();
+                poll = Some(PollProjection {
+                    question: pinfo.question,
+                    answers,
+                    total_votes,
+                    max_selections: pinfo.max_selections,
+                    ended: poll_ended.contains(&ev.event_id),
+                });
+                (MessageKind::Poll, q.clone(), q)
+            } else {
+                let b = display_ev.body().to_owned();
+                (MessageKind::Poll, b.clone(), b)
+            }
+        } else if et == "m.room.name" {
+            let name = ev
+                .effective_content()
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let s = format!("{sender_name} changed the room name to \"{name}\"");
+            (MessageKind::StateSummary, s.clone(), s)
+        } else if et == "m.room.topic" {
+            let topic = ev
+                .effective_content()
+                .get("topic")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let s = format!("{sender_name} updated the topic: {topic}");
+            (MessageKind::StateSummary, s.clone(), s)
+        } else if et == "m.room.tombstone" {
+            let b = ev
+                .effective_content()
+                .get("body")
+                .and_then(Value::as_str)
+                .unwrap_or("This room has been upgraded.");
+            (MessageKind::StateSummary, b.to_owned(), b.to_owned())
+        } else {
+            let mt = display_ev.msgtype().unwrap_or("m.text");
+            let raw_body_stripped = strip_plain_reply_fallback(display_ev.body(), has_reply_rel);
+            let raw_body = if is_forwarded {
+                strip_forwarded_prefix(raw_body_stripped).to_owned()
+            } else {
+                raw_body_stripped.to_owned()
+            };
+
+            let is_media_mt = matches!(mt, "m.image" | "m.video" | "m.audio" | "m.file");
+            let md = if is_media_mt {
+                // Media captions parse formatted_body once below; skip redundant conversion here.
+                raw_body.clone()
+            } else if let Some(edit_src) = display_ev
+                .local_content
+                .as_ref()
+                .and_then(|l| l.edit_source.as_deref())
+                .filter(|s| !s.is_empty())
+            {
+                edit_src.to_owned()
+            } else if let Some(fhtml) = display_ev.formatted_body() {
+                let conv = matrix_html_to_markdown(fhtml);
+                if conv.is_forwarded {
+                    is_forwarded = true;
+                }
+                if conv.has_spoiler {
+                    has_spoiler = true;
+                }
+                if conv.markdown.is_empty() {
+                    raw_body.clone()
+                } else {
+                    conv.markdown
+                }
+            } else {
+                raw_body.clone()
+            };
+
+            let k = match mt {
+                "m.emote" => MessageKind::Emote,
+                "m.notice" => MessageKind::Notice,
+                "m.image" => MessageKind::Image,
+                "m.video" => MessageKind::Video,
+                "m.audio" => MessageKind::Audio,
+                "m.file" => MessageKind::File,
+                "m.location" => {
+                    location = display_ev.location_info();
+                    MessageKind::Location
+                }
+                _ => {
+                    if let Some(loc) = display_ev.location_info() {
+                        location = Some(loc);
+                        MessageKind::Location
+                    } else {
+                        MessageKind::Text
+                    }
+                }
+            };
+            (k, raw_body, md)
+        };
+
+        // Compute caption for media events (Element MSC2530 + mautrix-whatsapp)
+        let (media_caption, media_caption_markdown) = if matches!(
+            kind,
+            MessageKind::Image | MessageKind::Video | MessageKind::Audio | MessageKind::File
+        ) {
+            if let Some(cap) = display_ev.media_caption() {
+                let cap_clean = if is_forwarded {
+                    strip_forwarded_prefix(strip_plain_reply_fallback(cap, has_reply_rel))
+                } else {
+                    strip_plain_reply_fallback(cap, has_reply_rel)
+                };
+                if cap_clean.is_empty() {
+                    (None, None)
+                } else {
+                    let cap_md = if let Some(fhtml) = display_ev.formatted_body() {
+                        let conv = matrix_html_to_markdown(fhtml);
+                        if conv.is_forwarded {
+                            is_forwarded = true;
+                        }
+                        if conv.has_spoiler {
+                            has_spoiler = true;
+                        }
+                        if conv.markdown.is_empty() {
+                            cap_clean.to_owned()
+                        } else {
+                            conv.markdown
+                        }
+                    } else {
+                        cap_clean.to_owned()
+                    };
+                    (Some(cap_clean.to_owned()), Some(cap_md))
+                }
+            } else {
+                (None, None)
+            }
+        } else {
+            (None, None)
+        };
+
+        let is_big_emoji = matches!(kind, MessageKind::Text)
+            && (display_ev
+                .local_content
+                .as_ref()
+                .is_some_and(|l| l.big_emoji)
+                || is_big_emoji_text(&body));
+
+        let reply_to = ev.reply_to_event_id().map(|target_id| {
+            if let Some(&target_rowid) = self.events_by_id.get(target_id)
+                && let Some(target_ev) = self.events_by_rowid.get(&target_rowid)
+            {
+                let t_display = target_ev
+                    .last_edit_rowid
+                    .and_then(|r| self.events_by_rowid.get(&r))
+                    .unwrap_or(target_ev);
+                let t_sender = self.resolve_member_name(&target_ev.sender);
+                let t_preview = if target_ev.is_redacted() {
+                    "Message deleted".to_owned()
+                } else {
+                    truncate_preview(t_display.body(), 90)
+                };
+                ReplyQuote {
+                    event_id: target_id.to_owned(),
+                    sender_name: t_sender,
+                    preview: t_preview,
+                }
+            } else {
+                ReplyQuote {
+                    event_id: target_id.to_owned(),
+                    sender_name: "Message".to_owned(),
+                    preview: "Click to view replied message".to_owned(),
+                }
+            }
+        });
+
+        let mut reactions: Vec<ReactionPill> = ev
+            .reactions
+            .iter()
+            .filter(|(_, count)| **count > 0)
+            .map(|(k, count)| ReactionPill {
+                key: k.clone(),
+                count: *count,
+                own_event_id: ev
+                    .own_reactions
+                    .get(k)
+                    .and_then(|v| v.first())
+                    .cloned(),
+            })
+            .collect();
+        reactions.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.key.cmp(&b.key)));
+
+        let (media_mxc, media_encrypted) = display_ev
+            .media_mxc()
+            .map(|(u, enc)| (Some(u.to_owned()), enc))
+            .unwrap_or((None, false));
+        let media_keys = display_ev.media_file_keys();
+        let (media_thumb_mxc, media_thumb_encrypted, media_thumb_keys) = display_ev
+            .media_thumbnail()
+            .map(|(u, enc, k)| (Some(u.to_owned()), enc, k))
+            .unwrap_or((None, false, None));
+
+        let date_label = format_date_divider_with_today(ev.timestamp, today);
+        let show_date_divider = !date_label.is_empty() && date_label != prev_date;
+        let grouped_with_prev = !show_date_divider
+            && !matches!(kind, MessageKind::StateSummary)
+            && prev_sender == Some(ev.sender.as_str())
+            && (ev.timestamp - prev_ts).abs() < 5 * 60 * 1000
+            && reply_to.is_none();
+
+        let decryption_session_id = ev
+            .content
+            .get("session_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+
+        let read_by = receipts_by_event
+            .get(&ev.event_id)
+            .cloned()
+            .unwrap_or_default();
+        let is_pinned = pinned_set.contains(ev.event_id.as_str());
+        let poll_votes_hash = poll.as_ref().map(|p| p.total_votes as u64).unwrap_or(0);
+
+        let rev_hash = (ev.rowid as u64)
+            ^ (ev.last_edit_rowid.unwrap_or(0) as u64).rotate_left(13)
+            ^ (reactions.len() as u64).rotate_left(29)
+            ^ (read_by.len() as u64).rotate_left(7)
+            ^ (poll_votes_hash).rotate_left(19)
+            ^ (if ev.is_redacted() { 1 } else { 0 })
+            ^ (if ev.is_pending_send() { 2 } else { 0 })
+            ^ (if is_pinned { 4 } else { 0 })
+            ^ (thread_counts.get(&ev.event_id).copied().unwrap_or(0) as u64).rotate_left(41);
+
+        TimelineMessage {
+            event_id: ev.event_id.clone(),
+            rowid: ev.rowid,
+            timeline_rowid: tid,
+            transaction_id: ev.transaction_id.clone(),
+            sender: ev.sender.clone(),
+            sender_name,
+            sender_avatar,
+            timestamp: ev.timestamp,
+            time_label: format_time_hm(ev.timestamp),
+            date_label,
+            kind,
+            body,
+            markdown_body,
+            edit_source: display_ev.edit_source(),
+            is_edited,
+            is_own: !own_user_id.is_empty() && ev.sender == own_user_id,
+            media_mxc,
+            media_encrypted,
+            media_keys,
+            media_thumb_mxc,
+            media_thumb_encrypted,
+            media_thumb_keys,
+            media_filename: display_ev.media_filename().map(str::to_owned),
+            media_caption,
+            media_caption_markdown,
+            media_mimetype: display_ev.media_mimetype().map(str::to_owned),
+            media_size: display_ev.media_size(),
+            media_dims: display_ev.media_dimensions(),
+            audio_duration_ms: display_ev.audio_duration_ms(),
+            audio_waveform: display_ev.audio_waveform(),
+            is_forwarded,
+            is_big_emoji,
+            has_spoiler,
+            is_pinned,
+            location,
+            poll,
+            link_previews: display_ev.link_previews(),
+            read_by,
+            unread_marker_above: false,
+            reply_to,
+            thread_root: ev.thread_root().map(str::to_owned),
+            thread_reply_count: thread_counts.get(&ev.event_id).copied().unwrap_or(0),
+            reactions,
+            is_pending: ev.is_pending_send(),
+            send_error: ev.real_send_error().map(str::to_owned),
+            decryption_error: ev.decryption_err().map(str::to_owned),
+            decryption_session_id,
+            grouped_with_prev,
+            show_date_divider,
+            revision: rev_hash,
+        }
+    }
+}

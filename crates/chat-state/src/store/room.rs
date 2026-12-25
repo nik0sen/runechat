@@ -1,0 +1,740 @@
+// SPDX-License-Identifier: LicenseRef-MITNC-1.1
+// Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
+
+use std::collections::{HashMap, HashSet};
+
+use gomuks_client::{AccountDataEvent, MatrixEvent, Receipt, RoomMeta};
+use serde_json::Value;
+
+use super::truncate_preview;
+use crate::bridge::BridgeKind;
+use crate::html::{strip_forwarded_prefix, strip_plain_reply_fallback};
+use crate::model::*;
+
+#[derive(Debug, Clone, Default)]
+pub struct RoomState {
+    pub meta: RoomMeta,
+    pub bridge: Option<BridgeKind>,
+    pub is_favourite: bool,
+    pub is_low_priority: bool,
+    pub custom_tags: HashSet<String>,
+    pub is_muted: bool,
+    pub pinned_event_ids: Vec<String>,
+    pub member_power_levels: HashMap<String, i64>,
+    pub default_power_level: i64,
+    pub disappearing_timer_ms: Option<i64>,
+    pub fully_read_event_id: Option<String>,
+    /// Snapshot of `fully_read_event_id` taken when entering the room so the
+    /// "NEW MESSAGES" divider remains visible for the duration of the visit.
+    pub unread_divider_event_id: Option<String>,
+    /// Event ID most recently marked read locally so an in-flight stale `SyncComplete`
+    /// cannot resurrect an old unread count for the same event.
+    pub last_marked_read_event_id: Option<String>,
+    /// Pending local override for `m.marked_unread` until echoed back by sync.
+    pub pending_marked_unread: Option<bool>,
+    pub members: HashMap<String, MemberProfile>,
+    pub state_index: HashMap<String, HashMap<String, i64>>,
+    pub account_data: HashMap<String, AccountDataEvent>,
+    pub events_by_rowid: HashMap<i64, MatrixEvent>,
+    pub events_by_id: HashMap<String, i64>,
+    pub txn_to_rowid: HashMap<String, i64>,
+    /// Chronologically sorted `(timeline_rowid, event_rowid)`.
+    pub timeline_order: Vec<(i64, i64)>,
+    /// O(1) membership index for `timeline_order` event_rowids.
+    pub timeline_rowids: HashSet<i64>,
+    pub projected: Vec<TimelineMessage>,
+    pub timeline_revision: u64,
+    pub typing_users: Vec<String>,
+    pub receipts: HashMap<String, Vec<Receipt>>,
+    pub has_more_history: bool,
+    pub loading_history: bool,
+    pub state_loaded: bool,
+    pub initial_paginated: bool,
+}
+
+impl RoomState {
+    pub fn new(meta: RoomMeta) -> Self {
+        let bridge = meta.dm_partner().and_then(BridgeKind::from_mxid_heuristic);
+        Self {
+            meta,
+            bridge,
+            has_more_history: true,
+            ..Default::default()
+        }
+    }
+
+    pub fn display_name(&self) -> String {
+        if let Some(name) = self.meta.name.as_deref().filter(|s| !s.is_empty()) {
+            return name.to_owned();
+        }
+        if let Some(alias) = self.meta.canonical_alias.as_deref().filter(|s| !s.is_empty()) {
+            return alias.to_owned();
+        }
+        if let Some(dm) = self.meta.dm_partner() {
+            return self.resolve_member_name(dm);
+        }
+        self.meta.room_id.clone()
+    }
+
+    pub fn resolve_member_name(&self, mxid: &str) -> String {
+        if let Some(m) = self.members.get(mxid)
+            && let Some(dn) = m.displayname.as_deref().filter(|s| !s.is_empty())
+        {
+            return dn.to_owned();
+        }
+        mxid.strip_prefix('@')
+            .and_then(|s| s.split(':').next())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(mxid)
+            .to_owned()
+    }
+
+    pub fn resolve_member_avatar(&self, mxid: &str) -> Option<String> {
+        self.members
+            .get(mxid)
+            .and_then(|m| m.avatar_url.clone())
+            .filter(|s| s.starts_with("mxc://"))
+    }
+
+    pub fn oldest_timeline_rowid(&self) -> i64 {
+        self.timeline_order.first().map(|(tid, _)| *tid).unwrap_or(0)
+    }
+
+    pub fn has_numeric_unread(&self) -> bool {
+        self.meta.unread_messages > 0
+            || self.meta.unread_notifications > 0
+            || self.meta.unread_highlights > 0
+    }
+
+    pub fn has_any_unread(&self) -> bool {
+        self.has_numeric_unread() || self.meta.marked_unread
+    }
+
+    /// True when this room should be highlighted as unread in badges, Unread-first sorting,
+    /// and the Unread filter. Explicit `marked_unread` ALWAYS counts (even when muted).
+    pub fn has_badge_unread(&self) -> bool {
+        self.meta.marked_unread || (!self.is_muted && self.has_numeric_unread())
+    }
+
+    pub fn effective_badge_count(&self) -> i64 {
+        let max_num = self
+            .meta
+            .unread_highlights
+            .max(self.meta.unread_notifications)
+            .max(self.meta.unread_messages)
+            .max(0);
+        if self.meta.marked_unread {
+            max_num.max(1)
+        } else if !self.is_muted {
+            max_num
+        } else {
+            0
+        }
+    }
+
+    /// Returns the newest real (non-local-echo) event ID known for this room.
+    /// Compares the tail of `timeline_order` against `preview_event_rowid` and picks
+    /// whichever has the higher rowid so both non-projected timeline events (like
+    /// `m.room.member`) and newer preview-only deltas are always covered.
+    pub fn latest_event_id(&self) -> Option<&str> {
+        let mut best: Option<(i64, &str)> = None;
+        for &(_, event_rowid) in self.timeline_order.iter().rev() {
+            if let Some(ev) = self.events_by_rowid.get(&event_rowid)
+                && !ev.event_id.is_empty()
+                && !ev.event_id.starts_with('~')
+            {
+                best = Some((ev.rowid, ev.event_id.as_str()));
+                break;
+            }
+        }
+        if self.meta.preview_event_rowid > 0
+            && let Some(ev) = self.events_by_rowid.get(&self.meta.preview_event_rowid)
+            && !ev.event_id.is_empty()
+            && !ev.event_id.starts_with('~')
+            && best.is_none_or(|(b_rowid, _)| ev.rowid >= b_rowid)
+        {
+            best = Some((ev.rowid, ev.event_id.as_str()));
+        }
+        if let Some((_, id)) = best {
+            return Some(id);
+        }
+        if let Some(id) = self
+            .projected
+            .iter()
+            .rev()
+            .find(|m| !m.event_id.is_empty() && !m.event_id.starts_with('~'))
+            .map(|m| m.event_id.as_str())
+        {
+            return Some(id);
+        }
+        self.events_by_rowid
+            .values()
+            .filter(|ev| !ev.event_id.is_empty() && !ev.event_id.starts_with('~'))
+            .max_by_key(|ev| ev.rowid)
+            .map(|ev| ev.event_id.as_str())
+    }
+
+    pub fn is_whatsapp_bot_room(&self) -> bool {
+        // Bridged WhatsApp portal rooms include @whatsappbot: as a member,
+        // so they must NEVER be treated as the management bot DM room.
+        if self.bridge.is_some() {
+            return false;
+        }
+        if let Some(dm) = self.meta.dm_partner() {
+            let low = dm.to_ascii_lowercase();
+            if low.starts_with("@whatsappbot:") || low.contains("whatsappbot") {
+                return true;
+            }
+        }
+        let name_low = self.display_name().to_ascii_lowercase();
+        if name_low.contains("whatsapp bridge bot") {
+            return true;
+        }
+        self.members.len() <= 2
+            && self
+                .members
+                .keys()
+                .any(|u| u.to_ascii_lowercase().starts_with("@whatsappbot:"))
+    }
+
+    pub fn resolve_pinned_item(&self, event_id: &str) -> Option<PinnedItemView> {
+        let &rowid = self.events_by_id.get(event_id)?;
+        let ev = self.events_by_rowid.get(&rowid)?;
+        let edit_ev = ev
+            .last_edit_rowid
+            .and_then(|r| self.events_by_rowid.get(&r));
+        let disp = edit_ev.unwrap_or(ev);
+        let beeper = ev.beeper_profile();
+        let sender_name = beeper
+            .as_ref()
+            .and_then(|b| b.displayname.clone())
+            .unwrap_or_else(|| self.resolve_member_name(&ev.sender));
+        let sender_avatar = beeper
+            .and_then(|b| b.avatar_url)
+            .or_else(|| self.resolve_member_avatar(&ev.sender));
+        let in_loaded_timeline = self.timeline_rowids.contains(&rowid);
+
+        if ev.is_redacted() {
+            return Some(PinnedItemView {
+                event_id: event_id.to_owned(),
+                sender: ev.sender.clone(),
+                sender_name,
+                sender_avatar,
+                timestamp: ev.timestamp,
+                time_label: format_time_hm(ev.timestamp),
+                date_label: format_date_divider(ev.timestamp),
+                kind: MessageKind::Redacted,
+                body_excerpt: "Pinned message was deleted".to_owned(),
+                media_label: None,
+                media_mxc: None,
+                media_encrypted: false,
+                media_keys: None,
+                is_edited: false,
+                is_redacted: true,
+                in_loaded_timeline,
+            });
+        }
+
+        let et = disp.effective_type();
+        let mt = disp.msgtype().unwrap_or("");
+        let (kind, media_label) = if et == "m.sticker" {
+            (MessageKind::Sticker, Some("Sticker".to_owned()))
+        } else if matches!(et, "org.matrix.msc3381.poll.start" | "m.poll.start") {
+            (MessageKind::Poll, Some("Poll".to_owned()))
+        } else {
+            match mt {
+                "m.image" => (MessageKind::Image, Some("Photo".to_owned())),
+                "m.video" => (MessageKind::Video, Some("Video".to_owned())),
+                "m.audio" => (MessageKind::Audio, Some("Voice note".to_owned())),
+                "m.file" => {
+                    let fname = disp.media_filename().unwrap_or("File");
+                    (MessageKind::File, Some(format!("File · {fname}")))
+                }
+                "m.location" => (MessageKind::Location, Some("Location".to_owned())),
+                "m.emote" => (MessageKind::Emote, None),
+                "m.notice" => (MessageKind::Notice, None),
+                _ => (MessageKind::Text, None),
+            }
+        };
+
+        let raw_body = if let Some(poll) = disp.poll_start_info() {
+            poll.question
+        } else if matches!(
+            kind,
+            MessageKind::Image | MessageKind::Video | MessageKind::Audio | MessageKind::File
+        ) {
+            disp.media_caption()
+                .map(|c| strip_forwarded_prefix(c).to_owned())
+                .unwrap_or_default()
+        } else {
+            let stripped = strip_plain_reply_fallback(disp.body(), ev.reply_to_event_id().is_some());
+            strip_forwarded_prefix(stripped).to_owned()
+        };
+        let excerpt = truncate_preview(raw_body.trim(), 160);
+
+        let (media_mxc, media_encrypted, media_keys) = match kind {
+            MessageKind::Image | MessageKind::Sticker => {
+                if let Some((u, enc)) = disp.media_mxc() {
+                    (Some(u.to_owned()), enc, disp.media_file_keys())
+                } else {
+                    (None, false, None)
+                }
+            }
+            MessageKind::Video => {
+                if let Some((u, enc, keys)) = disp.media_thumbnail() {
+                    (Some(u.to_owned()), enc, keys)
+                } else {
+                    (None, false, None)
+                }
+            }
+            _ => (None, false, None),
+        };
+
+        Some(PinnedItemView {
+            event_id: event_id.to_owned(),
+            sender: ev.sender.clone(),
+            sender_name,
+            sender_avatar,
+            timestamp: ev.timestamp,
+            time_label: format_time_hm(ev.timestamp),
+            date_label: format_date_divider(ev.timestamp),
+            kind,
+            body_excerpt: excerpt,
+            media_label,
+            media_mxc,
+            media_encrypted,
+            media_keys,
+            is_edited: edit_ev.is_some(),
+            is_redacted: false,
+            in_loaded_timeline,
+        })
+    }
+
+    pub fn is_whatsapp_room(&self) -> bool {
+        self.bridge == Some(BridgeKind::WhatsApp) || self.is_whatsapp_bot_room()
+    }
+
+    pub fn member_list(&self) -> Vec<RoomMemberRow> {
+        let mut out: Vec<RoomMemberRow> = self
+            .members
+            .iter()
+            .map(|(uid, prof)| {
+                let pl = self
+                    .member_power_levels
+                    .get(uid)
+                    .copied()
+                    .unwrap_or(self.default_power_level);
+                let role_label = if pl >= 100 {
+                    Some("Admin")
+                } else if pl >= 50 {
+                    Some("Mod")
+                } else {
+                    None
+                };
+                RoomMemberRow {
+                    user_id: uid.clone(),
+                    display_name: prof
+                        .displayname
+                        .clone()
+                        .unwrap_or_else(|| self.resolve_member_name(uid)),
+                    avatar_mxc: prof.avatar_url.clone(),
+                    power_level: pl,
+                    role_label,
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            b.power_level
+                .cmp(&a.power_level)
+                .then_with(|| a.display_name.to_ascii_lowercase().cmp(&b.display_name.to_ascii_lowercase()))
+        });
+        out
+    }
+
+    pub fn media_gallery_items(&self) -> Vec<&TimelineMessage> {
+        self.projected
+            .iter()
+            .rev()
+            .filter(|m| {
+                matches!(
+                    m.kind,
+                    MessageKind::Image
+                        | MessageKind::Video
+                        | MessageKind::Audio
+                        | MessageKind::File
+                )
+            })
+            .collect()
+    }
+
+    pub fn edit_history_for(&self, root_event_id: &str) -> Vec<EditRevision> {
+        let mut revs: Vec<EditRevision> = Vec::new();
+        if let Some(&rowid) = self.events_by_id.get(root_event_id)
+            && let Some(orig) = self.events_by_rowid.get(&rowid)
+        {
+            revs.push(EditRevision {
+                event_id: orig.event_id.clone(),
+                timestamp: orig.timestamp,
+                time_label: format_time_hm(orig.timestamp),
+                body: orig.body().to_owned(),
+            });
+        }
+        let mut edits: Vec<&MatrixEvent> = self
+            .events_by_rowid
+            .values()
+            .filter(|ev| {
+                ev.relation_type.as_deref() == Some("m.replace")
+                    && ev.relates_to.as_deref() == Some(root_event_id)
+            })
+            .collect();
+        edits.sort_by_key(|e| (e.timestamp, e.rowid));
+        for ed in edits {
+            revs.push(EditRevision {
+                event_id: ed.event_id.clone(),
+                timestamp: ed.timestamp,
+                time_label: format_time_hm(ed.timestamp),
+                body: ed.body().to_owned(),
+            });
+        }
+        revs
+    }
+
+    pub fn raw_event_json(&self, event_id: &str) -> Option<String> {
+        let &rowid = self.events_by_id.get(event_id)?;
+        let ev = self.events_by_rowid.get(&rowid)?;
+        serde_json::to_string_pretty(ev).ok()
+    }
+
+    pub fn upsert_event(&mut self, ev: MatrixEvent) {
+        let et = ev.effective_type();
+        if et == "m.room.member"
+            && let Some(sk) = ev.state_key.as_deref()
+        {
+            let c = ev.effective_content();
+            let membership = c.get("membership").and_then(Value::as_str).unwrap_or("join");
+            if membership == "leave" || membership == "ban" {
+                self.members.remove(sk);
+            } else {
+                let dn = c
+                    .get("displayname")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                let av = c
+                    .get("avatar_url")
+                    .and_then(Value::as_str)
+                    .filter(|s| s.starts_with("mxc://"))
+                    .map(str::to_owned);
+                if dn.is_some() || av.is_some() || !self.members.contains_key(sk) {
+                    self.members.insert(
+                        sk.to_owned(),
+                        MemberProfile {
+                            displayname: dn,
+                            avatar_url: av,
+                        },
+                    );
+                }
+            }
+        } else if et == "m.room.pinned_events" {
+            self.pinned_event_ids = ev
+                .effective_content()
+                .get("pinned")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default();
+        } else if et == "m.room.power_levels" {
+            let c = ev.effective_content();
+            self.default_power_level = c
+                .get("users_default")
+                .and_then(Value::as_i64)
+                .unwrap_or(0);
+            if let Some(users) = c.get("users").and_then(Value::as_object) {
+                self.member_power_levels.clear();
+                for (u, lvl) in users {
+                    if let Some(n) = lvl.as_i64() {
+                        self.member_power_levels.insert(u.clone(), n);
+                    }
+                }
+            }
+        } else if et == "com.beeper.disappearing_timer" {
+            self.disappearing_timer_ms = ev
+                .effective_content()
+                .get("timer")
+                .and_then(Value::as_i64)
+                .filter(|&t| t > 0);
+        }
+        if let Some(b) = BridgeKind::from_state_event(&ev) {
+            self.bridge = Some(b);
+        }
+
+        // Handle local-echo -> remote-echo dedup via transaction_id
+        if let Some(txn) = ev.transaction_id.as_deref().filter(|s| !s.is_empty()) {
+            if let Some(&old_rowid) = self.txn_to_rowid.get(txn)
+                && old_rowid != ev.rowid
+            {
+                if let Some(old_ev) = self.events_by_rowid.remove(&old_rowid) {
+                    self.events_by_id.remove(&old_ev.event_id);
+                }
+                for pair in &mut self.timeline_order {
+                    if pair.1 == old_rowid {
+                        pair.1 = ev.rowid;
+                    }
+                }
+                if self.timeline_rowids.remove(&old_rowid) {
+                    self.timeline_rowids.insert(ev.rowid);
+                }
+            }
+            self.txn_to_rowid.insert(txn.to_owned(), ev.rowid);
+        }
+
+        if !ev.event_id.is_empty() {
+            self.events_by_id.insert(ev.event_id.clone(), ev.rowid);
+        }
+        if ev.rowid != 0 {
+            self.events_by_rowid.insert(ev.rowid, ev);
+        }
+    }
+
+    pub fn insert_timeline_entry(&mut self, timeline_rowid: i64, event_rowid: i64) {
+        if event_rowid == 0 {
+            return;
+        }
+        if self.timeline_rowids.insert(event_rowid) {
+            self.timeline_order.push((timeline_rowid, event_rowid));
+        } else if let Some(pos) = self.timeline_order.iter().position(|(_, eid)| *eid == event_rowid) {
+            self.timeline_order[pos].0 = timeline_rowid;
+        }
+    }
+
+    pub fn sort_and_dedup_timeline(&mut self) {
+        self.timeline_order.sort_by_key(|(tid, eid)| (*tid, *eid));
+        let mut seen = HashSet::with_capacity(self.timeline_order.len());
+        self.timeline_order.retain(|(_, eid)| seen.insert(*eid));
+        self.timeline_rowids = seen;
+    }
+
+    fn format_event_preview(&self, ev: &MatrixEvent) -> String {
+        let disp = ev
+            .last_edit_rowid
+            .and_then(|r| self.events_by_rowid.get(&r))
+            .unwrap_or(ev);
+        if ev.is_redacted() {
+            return "Message deleted".to_owned();
+        }
+        if ev.decryption_err().is_some() {
+            return "Encrypted message".to_owned();
+        }
+        let raw = disp
+            .local_content
+            .as_ref()
+            .and_then(|l| l.preview_text.as_deref())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| disp.body());
+        let cleaned_raw = strip_forwarded_prefix(raw);
+        let was_fwd = disp.is_forwarded() || cleaned_raw.len() < raw.len();
+        let cleaned = cleaned_raw.trim();
+        let mt = disp.msgtype().unwrap_or("");
+        if cleaned.is_empty() {
+            let kind_label = match mt {
+                "m.image" => "Photo",
+                "m.video" => "Video",
+                "m.audio" => "Voice note",
+                "m.file" => disp.media_filename().unwrap_or("File"),
+                "m.location" => "Location",
+                _ if disp.effective_type() == "m.sticker" => "Sticker",
+                _ => "",
+            };
+            if !kind_label.is_empty() {
+                return if was_fwd {
+                    format!("Forwarded · {kind_label}")
+                } else {
+                    kind_label.to_owned()
+                };
+            }
+        }
+        if !cleaned.is_empty() {
+            return truncate_preview(cleaned, 72);
+        }
+        String::new()
+    }
+
+    pub fn preview_line(&self) -> String {
+        if let Some(ev) = self.events_by_rowid.get(&self.meta.preview_event_rowid) {
+            let line = self.format_event_preview(ev);
+            if !line.is_empty() {
+                return line;
+            }
+        }
+        if let Some(last) = self.projected.last() {
+            let label = match last.kind {
+                MessageKind::Image => last.media_caption.as_deref().unwrap_or("Photo"),
+                MessageKind::Video => last.media_caption.as_deref().unwrap_or("Video"),
+                MessageKind::Audio => "Voice note",
+                MessageKind::Sticker => "Sticker",
+                MessageKind::File => last.media_filename.as_deref().unwrap_or("File"),
+                _ => last.body.as_str(),
+            };
+            return truncate_preview(label, 72);
+        }
+        String::new()
+    }
+
+    /// Returns the most recent active reaction if a reaction is the latest activity in the room:
+    /// 1. Any non-redacted `m.reaction` event at or after the latest message's timestamp
+    ///    (including reactions to older messages, surfacing that message's preview snippet).
+    /// 2. Otherwise, any active reaction aggregated on the latest preview message itself
+    ///    (works immediately on cold startup before room hydration).
+    pub fn latest_preview_reaction(&self, own_user_id: &str) -> Option<PreviewReaction> {
+        let preview_ev = self
+            .events_by_rowid
+            .get(&self.meta.preview_event_rowid)
+            .or_else(|| {
+                self.projected
+                    .last()
+                    .and_then(|m| self.events_by_rowid.get(&m.rowid))
+            });
+        let latest_msg_ts = preview_ev
+            .map(|e| e.timestamp)
+            .or_else(|| self.projected.last().map(|m| m.timestamp))
+            .unwrap_or(0);
+        let preview_event_id = preview_ev.map(|e| e.event_id.as_str());
+        let is_dm = self.meta.dm_partner().is_some();
+
+        // 1. Check loaded `m.reaction` events newer than (or concurrent with) the latest message.
+        let mut best_rxn: Option<(&MatrixEvent, &str, Option<&MatrixEvent>)> = None;
+        for ev in self.events_by_rowid.values() {
+            if ev.is_redacted() || ev.effective_type() != "m.reaction" {
+                continue;
+            }
+            if ev.timestamp < latest_msg_ts {
+                continue;
+            }
+            let rel = ev.effective_content().get("m.relates_to");
+            let Some(key) = rel
+                .and_then(|r| r.get("key"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|k| !k.is_empty())
+            else {
+                continue;
+            };
+            let target_id = ev
+                .relates_to
+                .as_deref()
+                .or_else(|| rel.and_then(|r| r.get("event_id")).and_then(Value::as_str));
+            let target_ev = target_id
+                .and_then(|id| self.events_by_id.get(id))
+                .and_then(|rid| self.events_by_rowid.get(rid));
+            if let Some(tev) = target_ev {
+                if tev.is_redacted() {
+                    continue;
+                }
+                // If aggregated reaction counts exist on the target and dropped to 0, this reaction was removed.
+                if !tev.reactions.is_empty() && tev.reactions.get(key).copied().unwrap_or(0) <= 0 {
+                    continue;
+                }
+            }
+            let replace = match best_rxn {
+                None => true,
+                Some((cur, _, _)) => (ev.timestamp, ev.rowid) > (cur.timestamp, cur.rowid),
+            };
+            if replace {
+                best_rxn = Some((ev, key, target_ev));
+            }
+        }
+
+        if let Some((rxn_ev, key, target_ev)) = best_rxn {
+            let from_other = !own_user_id.is_empty() && rxn_ev.sender != own_user_id;
+            let sender_name = if !is_dm && from_other {
+                let raw = self.resolve_member_name(&rxn_ev.sender);
+                let clean = strip_bridge_suffix(&raw, self.bridge.as_ref()).trim().to_owned();
+                if clean.is_empty() { None } else { Some(clean) }
+            } else {
+                None
+            };
+            let target_preview = target_ev.and_then(|tev| {
+                if preview_event_id == Some(tev.event_id.as_str()) {
+                    None
+                } else {
+                    let s = self.format_event_preview(tev);
+                    if s.is_empty() { None } else { Some(s) }
+                }
+            });
+            return Some(PreviewReaction {
+                emoji: key.to_owned(),
+                from_other,
+                target_preview,
+                sender_name,
+            });
+        }
+
+        // 2. Fallback to aggregated reactions on the latest preview event (unhydrated cold start).
+        let pev = preview_ev?;
+        if pev.is_redacted() || pev.reactions.is_empty() {
+            return None;
+        }
+        let mut best_agg: Option<(&str, bool, i64)> = None;
+        for (k, &count) in &pev.reactions {
+            if count <= 0 || k.trim().is_empty() {
+                continue;
+            }
+            let own_cnt = pev.own_reactions.get(k).map_or(0, Vec::len) as i64;
+            let from_other = count > own_cnt;
+            let replace = match best_agg {
+                None => true,
+                Some((bk, bo, bc)) => (from_other, count, bk) > (bo, bc, k.as_str()),
+            };
+            if replace {
+                best_agg = Some((k.as_str(), from_other, count));
+            }
+        }
+        best_agg.map(|(k, from_other, _)| PreviewReaction {
+            emoji: k.to_owned(),
+            from_other,
+            target_preview: None,
+            sender_name: None,
+        })
+    }
+
+    pub fn update_tags_from_account_data(&mut self) {
+        self.custom_tags.clear();
+        if let Some(tag_ev) = self.account_data.get("m.tag")
+            && let Some(tags) = tag_ev.content.get("tags").and_then(Value::as_object)
+        {
+            self.is_favourite = tags.contains_key("m.favourite");
+            self.is_low_priority = tags.contains_key("m.lowpriority");
+            for key in tags.keys() {
+                if key != "m.favourite" && key != "m.lowpriority" && key != "m.server_notice" {
+                    self.custom_tags.insert(key.clone());
+                }
+            }
+        } else {
+            self.is_favourite = false;
+            self.is_low_priority = false;
+        }
+        if let Some(fr_ev) = self.account_data.get("m.fully_read")
+            && let Some(eid) = fr_ev.content.get("event_id").and_then(Value::as_str)
+        {
+            self.fully_read_event_id = Some(eid.to_owned());
+        }
+    }
+
+    /// Builds a clean `m.tag` JSON payload preserving all existing tags plus requested changes.
+    pub fn build_tags_payload(&self) -> Value {
+        let mut map = serde_json::Map::new();
+        if self.is_favourite {
+            map.insert("m.favourite".to_owned(), serde_json::json!({ "order": 0.5 }));
+        }
+        if self.is_low_priority {
+            map.insert("m.lowpriority".to_owned(), serde_json::json!({ "order": 0.5 }));
+        }
+        for t in &self.custom_tags {
+            map.insert(t.clone(), serde_json::json!({}));
+        }
+        serde_json::json!({ "tags": map })
+    }
+}

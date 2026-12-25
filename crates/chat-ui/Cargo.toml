@@ -2,8 +2,10 @@
 name = "chat-ui"
 version.workspace = true
 edition.workspace = true
+publish = false
 license-file.workspace = true
 repository.workspace = true
+homepage.workspace = true
 description = "GPU-rendered Rune UI views, WGSL shaders, and theming for RuneChat"
 
 [lints]

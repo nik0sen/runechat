@@ -21,6 +21,8 @@ mod snapshot;
 mod sync_bridge;
 mod types;
 
+#[cfg(test)]
+pub(crate) use types::sanitize_bubble_settings;
 pub use types::{
     BUBBLE_PEEK_WAKE, BubbleCardMode, BubbleCardState, BubbleChatSnapshot, BubbleEdge,
     BubbleItemSnapshot, BubbleManager, BubbleMenuSnapshot, BubbleMessageSnapshot, BubblePeek,

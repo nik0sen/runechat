@@ -2,5 +2,10 @@
 *.swp
 *.swo
 *.orig
+*.log
 .DS_Store
+.env
+.vscode/
+.idea/
 config.toml
+theme.toml

@@ -1244,3 +1244,104 @@ fn bridge_bot_receipts_excluded_and_revision_invalidates_on_reader_or_reaction_c
         "changing reaction count with same reactions.len() must invalidate row revision"
     );
 }
+
+#[test]
+fn projection_dirty_skips_redundant_rebuilds_and_tracks_non_state_indices() {
+    let mut st = ChatState::default();
+    st.client_state.user_id = "@me:ex".into();
+    st.selected_room_id = Some("!active:ex".into());
+
+    let ev_state: MatrixEvent = serde_json::from_value(json!({
+        "rowid": 10,
+        "room_id": "!bg:ex",
+        "event_id": "$s1",
+        "sender": "@alice:ex",
+        "type": "m.room.name",
+        "timestamp": 1000i64,
+        "content": { "name": "Background" }
+    }))
+    .unwrap();
+    let ev_msg: MatrixEvent = serde_json::from_value(json!({
+        "rowid": 11,
+        "room_id": "!bg:ex",
+        "event_id": "$m1",
+        "sender": "@alice:ex",
+        "type": "m.room.message",
+        "timestamp": 2000i64,
+        "content": { "msgtype": "m.text", "body": "hello" }
+    }))
+    .unwrap();
+
+    let mut rooms = HashMap::new();
+    rooms.insert(
+        "!bg:ex".into(),
+        SyncRoom {
+            meta: Some(RoomMeta {
+                room_id: "!bg:ex".into(),
+                name: Some("Background".into()),
+                sorting_timestamp: 2000,
+                ..Default::default()
+            }),
+            events: vec![ev_state, ev_msg],
+            timeline: vec![
+                TimelineTuple { timeline_rowid: 1, event_rowid: 10 },
+                TimelineTuple { timeline_rowid: 2, event_rowid: 11 },
+            ],
+            ..Default::default()
+        },
+    );
+    st.apply_sync_complete(SyncComplete {
+        rooms,
+        ..Default::default()
+    });
+
+    // Background room stays lazy (dirty) until explicitly projected
+    assert!(st.rooms["!bg:ex"].projection_dirty);
+    assert!(st.rooms["!bg:ex"].projected.is_empty());
+
+    st.ensure_room_projected("!bg:ex");
+    assert!(!st.rooms["!bg:ex"].projection_dirty);
+    let rev_after_first = st.rooms["!bg:ex"].timeline_revision;
+    assert_eq!(st.rooms["!bg:ex"].projected.len(), 2);
+    assert_eq!(st.rooms["!bg:ex"].non_state_indices, vec![1]);
+
+    // Second call while clean must be a complete no-op
+    st.ensure_room_projected("!bg:ex");
+    assert_eq!(st.rooms["!bg:ex"].timeline_revision, rev_after_first);
+}
+
+#[test]
+fn apply_typing_short_circuits_unchanged_users() {
+    let mut st = ChatState::default();
+    st.client_state.user_id = "@me:ex".into();
+    st.rooms.insert(
+        "!r:ex".into(),
+        RoomState::new(RoomMeta {
+            room_id: "!r:ex".into(),
+            ..Default::default()
+        }),
+    );
+    let rev0 = st.state_revision;
+
+    // Own typing alone produces an empty list matching initial empty list -> no-op
+    assert!(!st.apply_typing(gomuks_client::TypingData {
+        room_id: "!r:ex".into(),
+        user_ids: vec!["@me:ex".into()],
+    }));
+    assert_eq!(st.state_revision, rev0);
+
+    // Remote user starts typing -> mutates and bumps revision
+    assert!(st.apply_typing(gomuks_client::TypingData {
+        room_id: "!r:ex".into(),
+        user_ids: vec!["@alice:ex".into()],
+    }));
+    let rev1 = st.state_revision;
+    assert!(rev1 > rev0);
+
+    // Duplicate typing event with identical list -> no-op
+    assert!(!st.apply_typing(gomuks_client::TypingData {
+        room_id: "!r:ex".into(),
+        user_ids: vec!["@alice:ex".into()],
+    }));
+    assert_eq!(st.state_revision, rev1);
+}

@@ -2,8 +2,10 @@
 name = "chat-state"
 version.workspace = true
 edition.workspace = true
+publish = false
 license-file.workspace = true
 repository.workspace = true
+homepage.workspace = true
 description = "Matrix timeline, room, space, folder, and bridge state projection for RuneChat"
 
 [lints]

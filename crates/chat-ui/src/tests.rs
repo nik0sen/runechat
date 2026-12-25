@@ -771,3 +771,57 @@ fn bubble_rail_and_card_views_render_in_headless_runtime() {
     let menu_keys: Vec<String> = card_rt.elements().into_iter().filter_map(|e| e.key).collect();
     assert!(menu_keys.iter().any(|k| k == "bubble-context-menu-shell"));
 }
+
+#[test]
+fn sanitize_bubble_settings_dedups_truncates_and_clamps_non_finite() {
+    let mut cfg = crate::BubbleSettings {
+        pinned_rooms: (0..20)
+            .map(|i| format!("!r{i}:ex"))
+            .chain(vec!["".to_owned(), "!r0:ex".to_owned(), "!r3:ex".to_owned()])
+            .collect(),
+        rail_x_ratio: Some(f32::NAN),
+        rail_y_ratio: f32::INFINITY,
+        ..Default::default()
+    };
+    crate::bubbles::sanitize_bubble_settings(&mut cfg);
+    assert_eq!(cfg.pinned_rooms.len(), crate::bubbles::MAX_PINNED_BUBBLES);
+    assert!(cfg.pinned_rooms.iter().all(|r| !r.is_empty()));
+    assert_eq!(cfg.rail_x_ratio, None);
+    assert!((cfg.rail_y_ratio - 0.42).abs() < 1e-5);
+
+    cfg.rail_x_ratio = Some(1.8);
+    cfg.rail_y_ratio = -0.5;
+    crate::bubbles::sanitize_bubble_settings(&mut cfg);
+    assert_eq!(cfg.rail_x_ratio, Some(1.0));
+    assert_eq!(cfg.rail_y_ratio, 0.0);
+}
+
+#[test]
+fn tight_rail_rest_rect_stays_bounded_on_both_sides() {
+    let right = crate::bubbles::compute_rail_rest_rect(1920.0, 1080.0, 1.0, 0.42, 3, false, false);
+    assert!(right[0] >= 0.0 && right[0] + right[2] <= 1920.0);
+    assert!(right[1] >= 0.0 && right[1] + right[3] <= 1080.0);
+    assert!(right[2] < 400.0, "idle rest rect should be narrow, got {}", right[2]);
+    assert!(right[3] < 400.0, "idle rest rect should be compact, got {}", right[3]);
+
+    let left_peek = crate::bubbles::compute_rail_rest_rect(1920.0, 1080.0, 0.0, 0.5, 5, true, false);
+    assert!(left_peek[0] >= 0.0 && left_peek[0] + left_peek[2] <= 1920.0);
+    assert!(left_peek[2] > right[2], "peek rect should widen to accommodate peek pill");
+}
+
+#[test]
+fn write_private_atomic_replaces_file_with_0600_mode() {
+    let base = std::env::temp_dir().join(format!("runechat-atomic-test-{}", std::process::id()));
+    let target = base.join("state.json");
+    crate::state::write_private_atomic(&target, br#"{"v":1}"#).unwrap();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), r#"{"v":1}"#);
+    crate::state::write_private_atomic(&target, br#"{"v":2}"#).unwrap();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), r#"{"v":2}"#);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&target).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}

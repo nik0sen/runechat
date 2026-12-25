@@ -9,6 +9,7 @@ No Electron. No WebView. No idle GPU burn. `gomuks` owns the Matrix sync loop, S
 ## Highlights
 
 - **Native GPU UI & Zero Idle Burn** — Built on `anomalyco/rune` (Wayland + Vulkan) with memoized views, virtualized timelines/sidebars, animated GIF pausing when unfocused, and `#![forbid(unsafe_code)]` across the entire workspace.
+- **Floating Contact Bubbles (PiP Chat Heads)** — Pin up to 12 favorite contacts as floating circular overlays that stay above your other apps (`Ctrl+Shift+B` or room header / context menu). Freely draggable anywhere in 2D with edge-magnet snapping, tight low-VRAM surfaces at rest, live incoming-message peek pills, and a click-to-expand PiP mini-chat card (replies, reactions, image paste, voice playback, pin-open mode, and instant jump back into RuneChat). Automatically detects compositor overlay support (`zwlr_layer_shell_v1` on Wayland) and degrades gracefully on compositors without it.
 - **Full Matrix + E2EE Parity** — Login, device verification via recovery key, replies, edits, redactions, reactions, threads, polls (MSC3381), pinned messages, read receipts, typing indicators, forwarded message attribution (MSC4553), local & server search, and full media/lightbox viewer.
 - **Element-Compatible Organization** — Two-way sync with Element Web custom folders (`im.vector.web.settings` + room tags), Matrix Spaces rail, Favourites / Low Priority, Unread-First / Recent Activity / Alphabetical sidebar sorting, and drag-resizable contact sidebar.
 - **Bridge-First Craft (`mautrix-whatsapp` & friends)** — Crisp vector bridge badges with multi-account color coding, automatic WhatsApp progressive-JPEG sanitization, caption handling, and dedicated bridge-bot quick actions.
@@ -22,9 +23,13 @@ No Electron. No WebView. No idle GPU burn. `gomuks` owns the Matrix sync loop, S
 ### 1. Prerequisites
 
 - **Rust** (Edition 2024 — pinned via [`rust-toolchain.toml`](rust-toolchain.toml))
-- **Linux / Wayland:** Vulkan driver and dev headers (`pkg-config`, `fontconfig`, `libxkbcommon`, `libwayland`, `libvulkan`), GStreamer plugins (for inline GPU video playback), `xdg-open` (for external links/files), and optional `pw-record` + `ffmpeg` (for voice note recording)
+- **Linux / Wayland build dependencies:**
+  - **Arch Linux:** `sudo pacman -S pkgconf fontconfig libxkbcommon wayland vulkan-icd-loader alsa-lib gstreamer gst-plugins-base gst-plugins-good`
+  - **Fedora:** `sudo dnf install pkgconf-pkg-config fontconfig-devel libxkbcommon-devel wayland-devel vulkan-loader-devel alsa-lib-devel gstreamer1-devel gstreamer1-plugins-base-devel`
+  - **Debian / Ubuntu:** `sudo apt install pkg-config libfontconfig1-dev libxkbcommon-dev libwayland-dev libvulkan-dev libasound2-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev`
+  - **Optional runtime tools:** `xdg-open` (external links/files), `pipewire` (`pw-record`) + `ffmpeg` (voice note recording)
 - **Fonts (optional):** `Geist` and `JetBrainsMono Nerd Font` (falls back cleanly to system fonts via fontconfig)
-- **Backend:** A running [`gomuks`](https://github.com/maunium/gomuks) daemon bound to loopback (default `http://127.0.0.1:29325`)
+- **Backend:** A running [`gomuks`](https://github.com/maunium/gomuks) daemon (web backend) bound to loopback (default `http://127.0.0.1:29325` with HTTP Basic Auth configured in `gomuks`)
 
 ### 2. Configure
 
@@ -47,7 +52,7 @@ corner_style = "squared"  # sharp | squared | rounded
 accent = "#FFD866"
 ```
 
-*(If `~/.config/runechat/theme.toml` is absent and `~/.local/state/runeshell/theme.toml` exists, RuneChat automatically follows it.)*
+*(Optional shell theme sync: if `~/.config/runechat/theme.toml` is absent and `~/.local/state/runeshell/theme.toml` exists, RuneChat automatically follows it on save.)*
 
 ### 3. Build & Run
 
@@ -56,10 +61,11 @@ cargo build --release
 ./target/release/runechat
 ```
 
-Optional desktop install:
+Optional desktop & icon install:
 
 ```bash
 install -Dm755 target/release/runechat ~/.local/bin/runechat
+install -Dm644 assets/runechat.svg ~/.local/share/icons/hicolor/scalable/apps/runechat.svg
 install -Dm644 examples/runechat.desktop ~/.local/share/applications/runechat.desktop
 ```
 
@@ -71,8 +77,9 @@ install -Dm644 examples/runechat.desktop ~/.local/share/applications/runechat.de
 | `Ctrl+F` or `/` | Search messages |
 | `Ctrl+G` | Open GIF picker |
 | `Ctrl+I` | Toggle Room Info / Members / Media / Pins drawer |
-| `Ctrl+N` | New DM / Join Room |
 | `Ctrl+B` | Collapse / expand contact sidebar |
+| `Ctrl+Shift+B` | Pin / unpin active room as a Floating Contact Bubble |
+| `Ctrl+N` | New DM / Join Room |
 | `Ctrl+,` | Settings |
 | `Ctrl+Shift+M` | Mute / unmute active room |
 | `Alt+↑` / `Alt+↓` | Previous / next room (`Alt+Shift+↑/↓` for unread rooms) |

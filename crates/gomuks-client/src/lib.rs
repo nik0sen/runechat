@@ -78,7 +78,7 @@ mod tests {
     }
 
     #[test]
-    fn escape_leading_slash_behavior_is_clear() {
+    fn encrypted_media_extracts_mxc_dimensions_and_size() {
         let ev: MatrixEvent = serde_json::from_value(json!({
             "type": "m.room.message",
             "content": {

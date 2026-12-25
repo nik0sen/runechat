@@ -2,8 +2,10 @@
 name = "gomuks-client"
 version.workspace = true
 edition.workspace = true
+publish = false
 license-file.workspace = true
 repository.workspace = true
+homepage.workspace = true
 description = "Async WebSocket and HTTP client for the gomuks Matrix backend daemon"
 
 [lints]

@@ -1,0 +1,599 @@
+// SPDX-License-Identifier: LicenseRef-MITNC-1.1
+// Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
+
+use std::time::{Duration, Instant};
+
+use chat_state::ComposerTarget;
+use gomuks_client::EncryptedFileKeys;
+use rune::{ImageLimits, SurfaceFit, Tx};
+
+use super::{
+    ActiveModal, EmojiPickerTarget, GIF_DEBOUNCE_WAKE, GifItem, GifTab,
+    LightboxState, MemberInspectState, NewChatTab, OrganizeTab, RightDrawerTab, RoomInfoSection,
+    SettingsTab, UiAction, UiState, save_gif_favorites,
+};
+
+impl UiState {
+    pub fn open_thread(&mut self, room_id: String, root_event_id: String, tx: &mut Tx) {
+        self.chat.search.open = false;
+        self.chat.mentions.open = false;
+        self.chat.thread.open = true;
+        self.right_drawer = RightDrawerTab::Thread;
+        self.chat.thread.room_id = room_id.clone();
+        self.chat.thread.root_event_id = root_event_id.clone();
+        self.chat.thread.loading = true;
+        self.chat.thread.next_batch = None;
+        self.chat.refresh_open_thread_from_room();
+        self.emit(UiAction::OpenThread {
+            room_id,
+            root_event_id,
+        });
+        tx.focus("thread-composer", false);
+    }
+
+    pub fn close_thread(&mut self) {
+        self.chat.thread.open = false;
+        if self.right_drawer == RightDrawerTab::Thread {
+            self.right_drawer = RightDrawerTab::None;
+        }
+    }
+
+    pub fn open_search(&mut self, tx: &mut Tx) {
+        self.chat.thread.open = false;
+        self.chat.mentions.open = false;
+        self.chat.search.open = true;
+        self.right_drawer = RightDrawerTab::Search;
+        tx.focus("search-input", false);
+    }
+
+    pub fn close_search(&mut self) {
+        self.chat.search.open = false;
+        if self.right_drawer == RightDrawerTab::Search {
+            self.right_drawer = RightDrawerTab::None;
+        }
+    }
+
+    pub fn open_room_info(&mut self, section: RoomInfoSection) {
+        self.chat.thread.open = false;
+        self.chat.search.open = false;
+        self.chat.mentions.open = false;
+        self.right_drawer = RightDrawerTab::RoomInfo;
+        self.room_info_section = section;
+        if let Some(room) = self.chat.selected_room() {
+            let topic = room.meta.topic.clone().unwrap_or_default();
+            self.room_topic_edit.replace_text(topic);
+        }
+        if matches!(section, RoomInfoSection::Pinned | RoomInfoSection::Media) {
+            self.queue_visible_media();
+        }
+    }
+
+    pub fn toggle_room_info(&mut self, section: RoomInfoSection) {
+        if self.right_drawer == RightDrawerTab::RoomInfo && self.room_info_section == section {
+            self.right_drawer = RightDrawerTab::None;
+            return;
+        }
+        self.open_room_info(section);
+    }
+
+    pub fn open_mentions(&mut self) {
+        if self.right_drawer == RightDrawerTab::Mentions {
+            self.right_drawer = RightDrawerTab::None;
+            self.chat.mentions.open = false;
+            return;
+        }
+        self.chat.thread.open = false;
+        self.chat.search.open = false;
+        self.chat.mentions.open = true;
+        self.chat.mentions.loading = true;
+        self.right_drawer = RightDrawerTab::Mentions;
+        self.emit(UiAction::LoadMentions);
+    }
+
+    pub fn close_right_drawer(&mut self) -> bool {
+        if self.right_drawer != RightDrawerTab::None {
+            self.right_drawer = RightDrawerTab::None;
+            self.chat.thread.open = false;
+            self.chat.search.open = false;
+            self.chat.mentions.open = false;
+            return true;
+        }
+        false
+    }
+
+    pub fn open_emoji_picker(&mut self, target: EmojiPickerTarget, tx: &mut Tx) {
+        self.emoji_search_edit.replace_text(String::new());
+        self.active_modal = Some(ActiveModal::EmojiPicker { target });
+        tx.focus("emoji-search-input", false);
+    }
+
+    pub fn close_active_modal(&mut self, tx: &mut Tx) {
+        let was_gif = matches!(self.active_modal, Some(ActiveModal::GifPicker));
+        self.active_modal = None;
+        self.context_anchor = None;
+        if was_gif {
+            self.gif_picker.debounce_deadline = None;
+            self.gif_picker.pending_debounce_query = None;
+            self.clear_gif_previews();
+        }
+        tx.focus("composer-input", false);
+    }
+
+    pub fn schedule_gif_search_debounce(&mut self, query: String, tx: &mut Tx) {
+        self.gif_picker.pending_debounce_query = Some(query);
+        self.gif_picker.debounce_deadline = Some(Instant::now() + Duration::from_millis(320));
+        tx.wake_after_key(GIF_DEBOUNCE_WAKE, Duration::from_millis(330));
+    }
+
+    pub fn open_gif_picker(&mut self, initial_query: Option<String>, tx: &mut Tx) {
+        let q = initial_query.unwrap_or_default();
+        self.gif_search_edit.replace_text(q.clone());
+        self.gif_picker.selected_idx = 0;
+        self.gif_picker.debounce_deadline = None;
+        self.gif_picker.pending_debounce_query = None;
+        self.context_anchor = None;
+        self.active_modal = Some(ActiveModal::GifPicker);
+        if q.trim().is_empty() {
+            self.gif_picker.tab = GifTab::Trending;
+            if self.gif_picker.results.is_empty() || !self.gif_picker.query.is_empty() {
+                self.search_gifs(String::new());
+            } else {
+                self.queue_gif_previews();
+            }
+        } else {
+            self.search_gifs(q);
+        }
+        tx.focus("gif-search-input", false);
+    }
+
+    pub fn search_gifs(&mut self, query: String) {
+        let trimmed = query.trim().to_owned();
+        self.gif_picker.search_seq = self.gif_picker.search_seq.wrapping_add(1);
+        let seq = self.gif_picker.search_seq;
+        self.gif_picker.query = trimmed.clone();
+        self.gif_picker.selected_idx = 0;
+        self.gif_picker.tab = if trimmed.is_empty() {
+            GifTab::Trending
+        } else {
+            GifTab::Search
+        };
+        self.gif_picker.loading = true;
+        self.gif_picker.error = None;
+        self.clear_gif_previews();
+        self.emit(UiAction::SearchGifs {
+            query: trimmed,
+            seq,
+        });
+    }
+
+    pub fn toggle_gif_favorite(&mut self, gif: GifItem) {
+        if let Some(pos) = self.gif_picker.favorites.iter().position(|f| f.id == gif.id) {
+            self.gif_picker.favorites.remove(pos);
+            self.set_toast("Removed GIF from favorites");
+        } else {
+            self.gif_picker.favorites.insert(0, gif);
+            if self.gif_picker.favorites.len() > 80 {
+                self.gif_picker.favorites.truncate(80);
+            }
+            self.set_toast("Saved GIF to favorites");
+        }
+        if self.action_sink.is_some() {
+            self.emit(UiAction::SaveGifFavorites {
+                items: self.gif_picker.favorites.clone(),
+            });
+        } else {
+            save_gif_favorites(&self.gif_picker.favorites);
+        }
+    }
+
+    pub fn queue_gif_previews(&mut self) {
+        let items: Vec<(String, String)> = match self.gif_picker.tab {
+            GifTab::Favorites => self
+                .gif_picker
+                .favorites
+                .iter()
+                .map(|g| (g.id.clone(), g.preview_url.clone()))
+                .collect(),
+            GifTab::Trending | GifTab::Search => self
+                .gif_picker
+                .results
+                .iter()
+                .map(|g| (g.id.clone(), g.preview_url.clone()))
+                .collect(),
+        };
+        for (id, url) in items.into_iter().take(24) {
+            if !self.gif_previews.contains_key(&id)
+                && self.pending_gif_previews.insert(id.clone())
+            {
+                self.emit(UiAction::FetchGifPreview { gif_id: id, url });
+            }
+        }
+    }
+
+    pub fn store_gif_preview(&mut self, gif_id: String, bytes: Vec<u8>) {
+        self.pending_gif_previews.remove(&gif_id);
+        // Ignore previews arriving after the GIF picker has been closed
+        if !matches!(self.active_modal, Some(ActiveModal::GifPicker)) {
+            return;
+        }
+        let Some(cache) = self.images.as_ref() else {
+            return;
+        };
+        // Decode at tile size and stream frames over 512 KiB to eliminate multi-hundred-MB RAM spikes!
+        let limits = ImageLimits::new().with_stream_animations_over(512 * 1024);
+        let img = cache.load_resized_with_limits(bytes, [170.0, 114.0], 2.0, SurfaceFit::Fill, limits);
+        self.gif_previews.insert(gif_id, img);
+        self.media_ver = self.media_ver.wrapping_add(1);
+    }
+
+    pub fn send_gif(&mut self, gif: GifItem, tx: &mut Tx) {
+        let Some(room_id) = self.chat.selected_room_id.clone() else {
+            return;
+        };
+        let reply_to = match std::mem::replace(&mut self.chat.composer_target, ComposerTarget::Normal) {
+            ComposerTarget::Reply { event_id, .. } => Some(event_id),
+            other => {
+                self.chat.composer_target = other;
+                None
+            }
+        };
+        self.gif_picker.sending_id = Some(gif.id.clone());
+        self.close_active_modal(tx);
+        self.set_toast_tx("Sending GIF…", tx);
+        self.emit(UiAction::SendGif {
+            room_id,
+            gif,
+            reply_to,
+            thread_root: None,
+        });
+        tx.scroll_to_bottom("chat-scroll");
+        tx.focus("composer-input", false);
+    }
+
+    pub fn open_forward_modal(
+        &mut self,
+        from_room_id: String,
+        event_id: String,
+        preview: String,
+        tx: &mut Tx,
+    ) {
+        self.forward_filter_edit.replace_text(String::new());
+        self.active_modal = Some(ActiveModal::ForwardMessage {
+            from_room_id,
+            event_id,
+            preview,
+        });
+        tx.focus("forward-filter-input", false);
+    }
+
+    pub fn open_create_poll(&mut self, room_id: String, tx: &mut Tx) {
+        self.poll_question_edit.replace_text(String::new());
+        self.poll_opt1_edit.replace_text(String::new());
+        self.poll_opt2_edit.replace_text(String::new());
+        self.poll_opt3_edit.replace_text(String::new());
+        self.poll_opt4_edit.replace_text(String::new());
+        self.active_modal = Some(ActiveModal::CreatePoll { room_id });
+        tx.focus("poll-question-input", false);
+    }
+
+    pub fn open_new_chat(&mut self, tab: NewChatTab, tx: &mut Tx) {
+        self.new_chat_target_edit.replace_text(String::new());
+        self.new_room_name_edit.replace_text(String::new());
+        self.new_room_topic_edit.replace_text(String::new());
+        self.new_room_encrypted = true;
+        self.active_modal = Some(ActiveModal::NewChat {
+            tab,
+            preview: None,
+            preview_error: None,
+            busy: false,
+        });
+        tx.focus("new-chat-input", false);
+    }
+
+    pub fn open_settings(&mut self) {
+        self.profile_name_edit
+            .replace_text(self.chat.client_state.displayname.clone());
+        self.active_modal = Some(ActiveModal::Settings {
+            tab: SettingsTab::Account,
+            devices: None,
+            loading_devices: true,
+        });
+        self.emit(UiAction::FetchOwnDevices);
+    }
+
+    pub fn open_member_profile(
+        &mut self,
+        room_id: String,
+        user_id: String,
+        display_name: String,
+        avatar_mxc: Option<String>,
+    ) {
+        self.active_modal = Some(ActiveModal::MemberProfile(MemberInspectState {
+            user_id: user_id.clone(),
+            display_name,
+            avatar_mxc,
+            room_id,
+            loading: true,
+            encryption: None,
+        }));
+        self.emit(UiAction::FetchMemberDetails { user_id });
+    }
+
+    pub fn run_search(&mut self) {
+        let query = self.search_edit.text.trim().to_owned();
+        self.chat.search.query = query.clone();
+        if query.is_empty() {
+            self.chat.search.results.clear();
+            self.chat.search.loading = false;
+            return;
+        }
+        self.chat.search.loading = true;
+        let room_id = if self.chat.search.scope_current_room {
+            self.chat.selected_room_id.clone()
+        } else {
+            None
+        };
+        self.emit(UiAction::SearchMessages {
+            query,
+            room_id,
+            use_server: self.chat.search.use_server,
+            next_batch: None,
+        });
+    }
+
+    pub fn open_quick_switcher(&mut self, tx: &mut Tx) {
+        self.chat.switcher.open = true;
+        self.chat.switcher.selected = 0;
+        self.chat.switcher.query.clear();
+        self.switcher_edit.replace_text(String::new());
+        tx.focus("switcher-input", false);
+    }
+
+    pub fn close_quick_switcher(&mut self, tx: &mut Tx) {
+        self.chat.switcher.open = false;
+        tx.focus("composer-input", false);
+    }
+
+    pub fn confirm_quick_switcher(&mut self, tx: &mut Tx) {
+        let matches = self.chat.quick_switcher_matches();
+        if let Some(item) = matches.get(self.chat.switcher.selected) {
+            let rid = item.room_id.clone();
+            let is_space = item.is_space;
+            self.chat.switcher.open = false;
+            if is_space {
+                self.chat.active_space = chat_state::SpaceFilter::Space(rid);
+                self.sidebar_collapsed = false;
+                self.chat.bump();
+                self.queue_visible_media();
+                tx.focus("composer-input", false);
+            } else {
+                self.select_room(&rid, tx);
+            }
+        } else {
+            self.chat.switcher.open = false;
+        }
+    }
+
+    pub fn step_quick_switcher(&mut self, delta: isize, tx: &mut Tx) {
+        let matches = self.chat.quick_switcher_matches();
+        let count = matches.len();
+        if count == 0 {
+            self.chat.switcher.selected = 0;
+            return;
+        }
+        let next = (self.chat.switcher.selected as isize + delta).rem_euclid(count as isize);
+        self.chat.switcher.selected = next as usize;
+        if let Some(item) = matches.get(self.chat.switcher.selected) {
+            tx.scroll_into_view(format!("sw-{}", item.room_id));
+        }
+    }
+
+    pub fn open_lightbox(
+        &mut self,
+        mxc: String,
+        encrypted: bool,
+        keys: Option<EncryptedFileKeys>,
+        filename: String,
+        caption: Option<String>,
+        dims: Option<(u32, u32)>,
+    ) {
+        let cache_key = Self::media_cache_key(&mxc, false);
+        self.ensure_media_requested(&mxc, encrypted, false, keys.clone());
+        self.lightbox_zoom.reset();
+        self.lightbox = Some(LightboxState {
+            mxc,
+            cache_key,
+            encrypted,
+            keys,
+            filename,
+            caption,
+            dims,
+        });
+    }
+
+    pub fn close_lightbox(&mut self, tx: &mut Tx) {
+        self.lightbox = None;
+        self.lightbox_zoom.reset();
+        tx.focus("composer-input", false);
+    }
+
+    /// Steps through photos in the active room gallery while the lightbox is open (`Left` / `Right`).
+    pub fn step_lightbox(&mut self, delta: isize) -> bool {
+        let Some(cur_mxc) = self.lightbox.as_ref().map(|lb| lb.mxc.clone()) else {
+            return false;
+        };
+        let Some(room) = self.chat.selected_room() else {
+            return false;
+        };
+        let photos: Vec<_> = room
+            .projected
+            .iter()
+            .filter(|m| {
+                matches!(m.kind, chat_state::MessageKind::Image) && m.media_mxc.is_some()
+            })
+            .collect();
+        if photos.len() < 2 {
+            return false;
+        }
+        let Some(idx) = photos
+            .iter()
+            .position(|m| m.media_mxc.as_deref() == Some(cur_mxc.as_str()))
+        else {
+            return false;
+        };
+        let next_idx = (idx as isize + delta).rem_euclid(photos.len() as isize) as usize;
+        let m = photos[next_idx];
+        let Some(mxc) = m.media_mxc.clone() else {
+            return false;
+        };
+        let encrypted = m.media_encrypted;
+        let keys = m.media_keys.clone();
+        let filename = m
+            .media_filename
+            .clone()
+            .unwrap_or_else(|| "image.png".to_owned());
+        let caption = m.media_caption.clone();
+        let dims = m.media_dims;
+        self.open_lightbox(mxc, encrypted, keys, filename, caption, dims);
+        true
+    }
+
+    pub fn toggle_folder_collapsed(&mut self, folder_id: &str) {
+        if self.chat.collapsed_folders.contains(folder_id) {
+            self.chat.collapsed_folders.remove(folder_id);
+        } else {
+            self.chat.collapsed_folders.insert(folder_id.to_owned());
+        }
+        let payload = self.chat.build_runechat_preferences_payload();
+        self.emit(UiAction::SaveRunechatPrefs { payload });
+        self.chat.bump();
+    }
+
+    pub fn open_organize_modal(&mut self, tab: OrganizeTab, tx: &mut Tx) {
+        self.folder_name_edit.replace_text(String::new());
+        self.new_space_name_edit.replace_text(String::new());
+        self.active_modal = Some(ActiveModal::ManageFolders { tab });
+        if tab == OrganizeTab::Folders {
+            tx.focus("new-folder-name-input", false);
+        } else {
+            tx.focus("new-space-name-input", false);
+        }
+    }
+
+    pub fn create_custom_folder(&mut self, name: String) {
+        let trimmed = name.trim().to_owned();
+        if trimmed.is_empty() {
+            return;
+        }
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(1);
+        let slug: String = trimmed
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(12)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        let tag = format!("element.io.section.{slug}-{:x}", ts & 0xFFFF_FFFF_FFFF);
+        self.chat.custom_folders.push(chat_state::CustomFolder {
+            tag,
+            name: trimmed.clone(),
+            space_id: "home-space".to_owned(),
+        });
+        let payload = self.chat.build_element_web_settings_payload();
+        self.chat.element_web_settings = payload.clone();
+        self.emit(UiAction::SaveElementFolders { payload });
+        self.set_toast(format!("Created folder \"{trimmed}\""));
+        self.chat.bump();
+    }
+
+    pub fn rename_custom_folder(&mut self, tag: &str, new_name: String) {
+        let trimmed = new_name.trim().to_owned();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Some(f) = self.chat.custom_folders.iter_mut().find(|f| f.tag == tag) {
+            f.name = trimmed;
+            let payload = self.chat.build_element_web_settings_payload();
+            self.chat.element_web_settings = payload.clone();
+            self.emit(UiAction::SaveElementFolders { payload });
+            self.chat.bump();
+        }
+    }
+
+    pub fn move_custom_folder(&mut self, tag: &str, delta: isize) {
+        let Some(idx) = self.chat.custom_folders.iter().position(|f| f.tag == tag) else {
+            return;
+        };
+        let target = idx as isize + delta;
+        if target < 0 || target >= self.chat.custom_folders.len() as isize {
+            return;
+        }
+        self.chat.custom_folders.swap(idx, target as usize);
+        let payload = self.chat.build_element_web_settings_payload();
+        self.chat.element_web_settings = payload.clone();
+        self.emit(UiAction::SaveElementFolders { payload });
+        self.chat.bump();
+    }
+
+    pub fn delete_custom_folder(&mut self, tag: &str) {
+        let affected_rooms: Vec<String> = self
+            .chat
+            .rooms
+            .values()
+            .filter(|r| r.custom_tags.contains(tag))
+            .map(|r| r.meta.room_id.clone())
+            .collect();
+        self.chat.custom_folders.retain(|f| f.tag != tag);
+        self.chat.collapsed_folders.remove(tag);
+        for rid in affected_rooms {
+            if let Some(r) = self.chat.rooms.get_mut(&rid) {
+                r.custom_tags.remove(tag);
+            }
+            self.emit(UiAction::ToggleRoomCustomTag {
+                room_id: rid,
+                tag: tag.to_owned(),
+                enabled: false,
+            });
+        }
+        let payload = self.chat.build_element_web_settings_payload();
+        self.chat.element_web_settings = payload.clone();
+        self.emit(UiAction::SaveElementFolders { payload });
+        self.set_toast("Deleted folder");
+        self.chat.bump();
+    }
+
+    pub fn toggle_room_in_folder(&mut self, room_id: &str, tag: &str) {
+        let Some(r) = self.chat.rooms.get_mut(room_id) else {
+            return;
+        };
+        let enabled = if r.custom_tags.contains(tag) {
+            r.custom_tags.remove(tag);
+            false
+        } else {
+            r.custom_tags.insert(tag.to_owned());
+            true
+        };
+        self.emit(UiAction::ToggleRoomCustomTag {
+            room_id: room_id.to_owned(),
+            tag: tag.to_owned(),
+            enabled,
+        });
+        self.chat.bump();
+    }
+
+    pub fn toggle_space_hidden(&mut self, space_id: &str) {
+        if self.chat.hidden_spaces.contains(space_id) {
+            self.chat.hidden_spaces.remove(space_id);
+        } else {
+            self.chat.hidden_spaces.insert(space_id.to_owned());
+            if self.chat.active_space == chat_state::SpaceFilter::Space(space_id.to_owned()) {
+                self.chat.active_space = chat_state::SpaceFilter::Home;
+            }
+        }
+        let payload = self.chat.build_runechat_preferences_payload();
+        self.emit(UiAction::SaveRunechatPrefs { payload });
+        self.chat.bump();
+    }
+}

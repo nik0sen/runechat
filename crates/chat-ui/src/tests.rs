@@ -1084,3 +1084,70 @@ fn pip_card_long_unbroken_url_wraps_inside_bubble_and_keeps_timestamp_visible() 
         "timestamp meta row must stay strictly inside bubble bounds: meta={meta:?} bubble={bubble:?}"
     );
 }
+
+#[test]
+fn narrow_room_header_collapses_actions_into_menu_without_overlapping_title() {
+    let make_state = || {
+        let mut st = UiState::new("https://matrix.example.org");
+        st.chat.set_connection(ConnectionStatus::Connected);
+        st.chat.set_client_state(ClientState {
+            is_logged_in: true,
+            is_verified: true,
+            user_id: "@alice:matrix.example.org".to_owned(),
+            ..Default::default()
+        });
+        let mut sync = SyncComplete::default();
+        sync.rooms.insert(
+            "!room:srv".to_owned(),
+            SyncRoom {
+                meta: Some(RoomMeta {
+                    room_id: "!room:srv".to_owned(),
+                    name: Some("Engineering Team".to_owned()),
+                    sorting_timestamp: 1_700_000_000_000,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        st.chat.apply_sync_complete(sync);
+        st.chat.selected_room_id = Some("!room:srv".to_owned());
+        st
+    };
+
+    let mut st = make_state();
+    st.right_drawer = RightDrawerTab::RoomInfo;
+    // 960pt window - 52 rail - 285 sidebar - 320 room info = ~303pt chat pane -> Tight density.
+    let mut rt = Runtime::new(st, view, (960.0, 760.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    let els = rt.elements();
+    let find_opt = |key: &str| els.iter().find(|e| e.key.as_deref() == Some(key)).map(|e| e.rect);
+
+    assert!(find_opt("header-bubble-btn").is_none(), "bubble button should collapse into ... in tight header");
+    assert!(find_opt("header-mute-btn").is_none(), "mute button should collapse into ... in tight header");
+    assert!(find_opt("header-search-btn").is_none(), "search button should collapse into ... in tight header");
+    assert!(find_opt("header-info-btn").is_none(), "info button should collapse into ... in tight header");
+
+    let title_col = find_opt("room-header-title-col").expect("title col present");
+    let title = find_opt("room-header-title").expect("title present");
+    let menu_btn = find_opt("header-menu-btn").expect("menu button present");
+
+    assert!(
+        title_col[2] >= 100.0 && title[2] >= 40.0,
+        "room title must stay readable in narrow header: col={title_col:?} title={title:?}"
+    );
+    assert!(
+        title_col[0] + title_col[2] <= menu_btn[0] + 0.5,
+        "title column must never overlap the ... menu button: col={title_col:?} menu={menu_btn:?}"
+    );
+
+    // Wide window without drawer restores all inline header buttons cleanly.
+    let mut rt_wide = Runtime::new(make_state(), view, (1400.0, 820.0), Env::new(true, 1.0));
+    rt_wide.frame(0.0);
+    let wide_keys: Vec<String> = rt_wide.elements().into_iter().filter_map(|e| e.key).collect();
+    assert!(wide_keys.iter().any(|k| k == "header-bubble-btn"));
+    assert!(wide_keys.iter().any(|k| k == "header-mute-btn"));
+    assert!(wide_keys.iter().any(|k| k == "header-search-btn"));
+    assert!(wide_keys.iter().any(|k| k == "header-info-btn"));
+    assert!(wide_keys.iter().any(|k| k == "header-menu-btn"));
+}

@@ -254,9 +254,10 @@ fn toggle_row(
 ) -> El {
     row()
         .w_full()
+        .min_w(0.0)
         .px(10.0)
         .py(8.0)
-        .gap(10.0)
+        .gap(12.0)
         .center_y()
         .radius(pal.radii.card)
         .fill(pal.bg_mid)
@@ -267,12 +268,21 @@ fn toggle_row(
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(text(title).font(TYPE_ROOM).color(pal.fg))
-                .child(text(subtitle).font(TYPE_SUB).color(pal.fg_muted)),
+                .child(text(title).font(TYPE_ROOM).color(pal.fg).w_full().min_w(0.0).wrap())
+                .child(
+                    text(subtitle)
+                        .font(TYPE_SUB)
+                        .color(pal.fg_muted)
+                        .w_full()
+                        .min_w(0.0)
+                        .wrap(),
+                ),
         )
         .child(
-            el().px(9.0)
+            el().min_w(42.0)
+                .px(9.0)
                 .py(3.5)
+                .center()
                 .radius(pal.radii.pill)
                 .fill(if enabled {
                     pal.tint(pal.green, 0.25)

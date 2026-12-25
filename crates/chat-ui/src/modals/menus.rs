@@ -420,6 +420,14 @@ pub(super) fn build_room_menu(s: &UiState, room_id: &str, pal: &Palette) -> El {
     // 4. Inspect & Destructive
     card = card
         .child(menu_divider(pal))
+        .child(menu_row(&icons::SEARCH, "Search Messages", false, pal, {
+            let rid_s = rid.clone();
+            move |st, tx| {
+                st.close_active_modal(tx);
+                st.select_room(&rid_s, tx);
+                st.open_search(tx);
+            }
+        }))
         .child(menu_row(&icons::INFO, info_label, false, pal, {
             let rid_i = rid.clone();
             move |st, tx| {

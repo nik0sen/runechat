@@ -304,6 +304,8 @@ pub(super) fn build_settings(
             }
             let prefs_list = col()
                 .w_full()
+                .min_w(0.0)
+                .pr(8.0)
                 .max_h(440.0)
                 .gap(8.0)
                 .scroll(ScrollSpec::default())
@@ -323,7 +325,10 @@ pub(super) fn build_settings(
                         .child(
                             text("Choose how conversations are ordered inside each folder")
                                 .font(TYPE_SUB)
-                                .color(pal.fg_muted),
+                                .color(pal.fg_muted)
+                                .w_full()
+                                .min_w(0.0)
+                                .wrap(),
                         )
                         .child(sort_pills),
                 )
@@ -379,6 +384,8 @@ pub(super) fn build_settings(
                             text("Quick-snap edge for floating PiP chat heads (you can also drag bubbles freely anywhere on screen)")
                                 .font(TYPE_SUB)
                                 .color(pal.fg_muted)
+                                .w_full()
+                                .min_w(0.0)
                                 .wrap(),
                         )
                         .child(bubble_edge_pills),
@@ -421,7 +428,7 @@ pub(super) fn build_settings(
                         .radius(pal.radii.card)
                         .fill(pal.bg_mid)
                         .child(text("KEYBOARD SHORTCUTS").font(TYPE_BADGE).color(pal.accent))
-                        .child(text("Ctrl+K Quick Switcher · Ctrl+F Search · Ctrl+G GIFs · Ctrl+I Room Info · Ctrl+N New Chat · Ctrl+, Settings · Ctrl+B Sidebar · Ctrl+Shift+B Float Bubble · Ctrl+Shift+M Mute · Alt+↑/↓ Switch Room · Alt+Shift+↑/↓ Next Unread · ↑ Edit Last").font(TYPE_SUB).color(pal.fg_muted).wrap()),
+                        .child(text("Ctrl+K Quick Switcher · Ctrl+F Search · Ctrl+G GIFs · Ctrl+I Room Info · Ctrl+N New Chat · Ctrl+, Settings · Ctrl+B Sidebar · Ctrl+Shift+B Float Bubble · Ctrl+Shift+M Mute · Alt+↑/↓ Switch Room · Alt+Shift+↑/↓ Next Unread · ↑ Edit Last").font(TYPE_SUB).color(pal.fg_muted).w_full().min_w(0.0).wrap()),
                 );
             card = card.child(prefs_list.scroll_bar(kit));
         }

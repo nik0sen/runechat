@@ -12,7 +12,7 @@ mod video;
 pub(crate) use audio::resolve_waveform_bars;
 pub use row::build_message_row;
 
-use self::header::build_room_header;
+use self::header::{HeaderDensity, build_room_header};
 use self::row::build_message_row_opts;
 
 use std::rc::Rc;
@@ -83,6 +83,24 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
     };
 
     let room_id = room.meta.room_id.clone();
+    let chat_pane_w = if win_w > 0.0 {
+        let drawer_w = if s.right_drawer != RightDrawerTab::None && win_w >= 640.0 {
+            320.0
+        } else {
+            0.0
+        };
+        let sidebar_w = if s.sidebar_collapsed {
+            0.0
+        } else {
+            let max_sb = (win_w - 52.0 - drawer_w - 320.0)
+                .clamp(crate::SIDEBAR_WIDTH_MIN, crate::SIDEBAR_WIDTH_MAX);
+            s.sidebar_width.clamp(crate::SIDEBAR_WIDTH_MIN, max_sb) + 5.0
+        };
+        (win_w - 52.0 - sidebar_w - drawer_w).max(200.0)
+    } else {
+        900.0
+    };
+    let header_density = HeaderDensity::from_pane_width(chat_pane_w);
     let header_ver = (
         room_id.as_str(),
         s.chat.state_revision,
@@ -91,11 +109,12 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
         s.sidebar_collapsed,
         s.right_drawer == RightDrawerTab::RoomInfo,
         s.right_drawer == RightDrawerTab::Search,
+        header_density,
         s.is_media_ready(room.meta.avatar.as_deref(), true),
         s.is_media_loaded(room.meta.avatar.as_deref(), true),
     );
     let header = memo("room-header", header_ver, || {
-        build_room_header(s, room, pal)
+        build_room_header(s, room, pal, header_density)
     });
     let latest_pin_id = room.pinned_event_ids.last().cloned().unwrap_or_default();
     let pin_ver = (

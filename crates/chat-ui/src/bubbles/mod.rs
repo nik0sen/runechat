@@ -22,6 +22,10 @@ mod sync_bridge;
 mod types;
 
 #[cfg(test)]
+pub(crate) use card_messages::extract_url_ranges;
+#[cfg(test)]
+pub(crate) use rail::resolve_drag_screen_point;
+#[cfg(test)]
 pub(crate) use types::sanitize_bubble_settings;
 pub use types::{
     BUBBLE_PEEK_WAKE, BubbleCardMode, BubbleCardState, BubbleChatSnapshot, BubbleEdge,

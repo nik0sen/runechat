@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.1
 // Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 
+use std::ops::Range;
+
 use chat_state::{MessageKind, format_duration_ms};
 use rune::{
-    Color, Cursor, El, ScrollFade, ScrollSpec, SurfaceFit, Tx, col, el,
-    row, spacer, text,
+    Color, Cursor, El, Link, LinkPaint, ScrollFade, ScrollSpec, Span, SurfaceFit, TextStyle, Tx,
+    col, el, row, spacer, text,
 };
 use rune_kit::{Kit, ScrollBar};
 
@@ -22,7 +24,7 @@ pub(super) fn build_card_timeline(
     kit: &Kit,
 ) -> El {
     let rows = rune::memo("bb-card-rows", (s.revision, s.edge), || {
-        let mut rows = col().w_full().px(10.0).py(8.0);
+        let mut rows = col().w_full().min_w(0.0).pl(10.0).pr(14.0).py(8.0);
 
         if chat.has_more_history && !chat.messages.is_empty() {
             let rid_more = chat.room_id.clone();
@@ -161,12 +163,12 @@ pub(super) fn build_card_timeline(
     stack
 }
 
-fn build_compact_message(
+pub(crate) fn build_compact_message(
     chat: &BubbleChatSnapshot,
     msg: &BubbleMessageSnapshot,
     pal: &Palette,
 ) -> El {
-    let mut wrap = col().w_full().key(format!("bb-msg-{}", msg.event_id));
+    let mut wrap = col().w_full().min_w(0.0).key(format!("bb-msg-{}", msg.event_id));
 
     if let Some(ref date_label) = msg.show_date_divider {
         wrap = wrap.child(
@@ -209,7 +211,17 @@ fn build_compact_message(
         (pal.bg_mid, pal.border_subtle)
     };
 
-    let mut content = col().gap(3.0).min_w(0.0);
+    // Leave clear horizontal budget for the group avatar (25pt) and hover action pill (~53pt)
+    // inside the 352pt card (328pt inner lane after pl(10)/pr(14)).
+    let bubble_max_w: f32 = if chat.is_group && !msg.is_own {
+        238.0
+    } else {
+        252.0
+    };
+    // Interior width inside px(10) * 2 + border(1) * 2 = 22pt horizontal chrome.
+    let content_max_w = (bubble_max_w - 22.0).max(120.0);
+
+    let mut content = col().gap(3.0).max_w(content_max_w).min_w(0.0);
 
     // Optional reply quote strip inside bubble
     if let Some(ref rep) = msg.reply_to {
@@ -226,6 +238,8 @@ fn build_compact_message(
         content = content.child(
             col()
                 .w_full()
+                .max_w(content_max_w)
+                .min_w(0.0)
                 .pl(7.0)
                 .pr(4.0)
                 .py(2.0)
@@ -236,7 +250,8 @@ fn build_compact_message(
                     text(format!("{rep_sender}: {rep_body}"))
                         .font(ui_style(11.0, 500.0))
                         .color(pal.fg_muted)
-                        .truncate(),
+                        .truncate()
+                        .min_w(0.0),
                 ),
         );
     }
@@ -249,11 +264,16 @@ fn build_compact_message(
                 .color(pal.fg_muted),
         );
     } else {
-        content = content.child(build_compact_message_body(chat, msg, pal));
+        content = content.child(build_compact_message_body(chat, msg, pal, content_max_w));
     }
 
     // Compact footer meta (time + edited + read ticks)
-    let mut meta = row().gap(4.0).center_y().justify_end();
+    let mut meta = row()
+        .key(format!("bb-meta-{}", msg.event_id))
+        .w_full()
+        .gap(4.0)
+        .center_y()
+        .justify_end();
     if msg.is_edited {
         meta = meta.child(text("edited").font(mono_style(9.5, 500.0)).color(pal.fg_muted));
     }
@@ -291,10 +311,13 @@ fn build_compact_message(
     content = content.child(meta);
 
     let bubble_el = el()
-        .max_w(256.0)
+        .key(format!("bb-bubble-{}", msg.event_id))
+        .max_w(bubble_max_w)
+        .min_w(0.0)
         .px(10.0)
         .py(6.5)
         .corners(corners)
+        .clip_corners(corners)
         .fill(bubble_fill)
         .border(1.0, bubble_border)
         .child(content);
@@ -377,18 +400,20 @@ fn build_compact_message(
     };
 
     // Group sender header for non-own messages in group chats
-    let mut msg_col = col().min_w(0.0);
+    let mut msg_col = col().w_full().min_w(0.0);
     if chat.is_group && !msg.is_own && !msg.grouped_with_prev {
         msg_col = msg_col.child(
             text(&msg.sender_name)
                 .font(ui_style(11.0, 650.0))
                 .color(pal.sender_color(&msg.sender))
+                .truncate()
+                .min_w(0.0)
                 .pl(2.0)
                 .pb(2.0),
         );
     }
 
-    let mut line = row().gap(5.0).center_y();
+    let mut line = row().w_full().min_w(0.0).gap(5.0).center_y();
     if msg.is_own {
         line = line.child(spacer());
         if let Some(acts) = hover_actions {
@@ -491,15 +516,16 @@ fn build_compact_message_body(
     chat: &BubbleChatSnapshot,
     msg: &BubbleMessageSnapshot,
     pal: &Palette,
+    content_max_w: f32,
 ) -> El {
     let rid_open = chat.room_id.clone();
     match msg.kind {
         MessageKind::Image | MessageKind::Sticker => {
-            let mut c = col().gap(4.0);
+            let mut c = col().gap(4.0).max_w(content_max_w).min_w(0.0);
             if let Some(ref im) = msg.media_image
                 && let Some([iw, ih]) = im.size()
             {
-                let max_w = 220.0f32;
+                let max_w = content_max_w.min(220.0);
                 let max_h = 156.0f32;
                 let scale = (max_w / iw.max(1) as f32)
                     .min(max_h / ih.max(1) as f32)
@@ -528,18 +554,19 @@ fn build_compact_message_body(
                     msg.media_filename.as_deref().unwrap_or("Photo"),
                     rid_open,
                     pal,
+                    content_max_w,
                 ));
             }
             if let Some(ref cap) = msg.media_caption
                 && !cap.trim().is_empty()
             {
-                c = c.child(
-                    text(cap)
-                        .font(ui_style(12.5, 450.0))
-                        .color(pal.fg)
-                        .wrap()
-                        .wrap_anywhere(),
-                );
+                c = c.child(build_compact_rich_text(
+                    cap,
+                    ui_style(12.5, 450.0),
+                    pal,
+                    content_max_w,
+                    None,
+                ));
             }
             c
         }
@@ -555,7 +582,7 @@ fn build_compact_message_body(
                 .map(format_duration_ms)
                 .unwrap_or_else(|| "Voice".to_owned());
             row()
-                .w(214.0)
+                .w(content_max_w.min(214.0))
                 .h(34.0)
                 .px(8.0)
                 .gap(8.0)
@@ -628,6 +655,7 @@ fn build_compact_message_body(
                 .unwrap_or("Video"),
             rid_open,
             pal,
+            content_max_w,
         ),
         MessageKind::File => compact_media_chip(
             &icons::FILE_TEXT,
@@ -635,6 +663,7 @@ fn build_compact_message_body(
             msg.media_filename.as_deref().unwrap_or("Attachment"),
             rid_open,
             pal,
+            content_max_w,
         ),
         MessageKind::Location => compact_media_chip(
             &icons::MAP_PIN,
@@ -642,6 +671,7 @@ fn build_compact_message_body(
             "Shared location",
             rid_open,
             pal,
+            content_max_w,
         ),
         MessageKind::Poll => compact_media_chip(
             &icons::BAR_CHART_2,
@@ -649,13 +679,115 @@ fn build_compact_message_body(
             &msg.body,
             rid_open,
             pal,
+            content_max_w,
         ),
-        _ => text(&msg.body)
-            .font(ui_style(13.0, 450.0))
-            .color(pal.fg)
-            .wrap()
-            .wrap_anywhere(),
+        _ => build_compact_rich_text(
+            &msg.body,
+            ui_style(13.0, 450.0),
+            pal,
+            content_max_w,
+            Some(format!("bb-text-{}", msg.event_id)),
+        ),
     }
+}
+
+/// Finds `http://` and `https://` URL byte ranges inside `body`, trimming trailing
+/// sentence punctuation (`.`, `,`, `;`, `:`, `!`, `?`, quotes, and unmatched closing brackets).
+pub(crate) fn extract_url_ranges(body: &str) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let bytes = body.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let rem = &body[i..];
+        let next_pos = match (rem.find("https://"), rem.find("http://")) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        let Some(rel) = next_pos else {
+            break;
+        };
+        let start = i + rel;
+        let mut end = start;
+        for (off, ch) in body[start..].char_indices() {
+            if ch.is_whitespace() || matches!(ch, '<' | '>' | '"' | '\'') {
+                break;
+            }
+            end = start + off + ch.len_utf8();
+        }
+        // Trim trailing punctuation while preserving balanced parentheses inside URLs (e.g. Wikipedia).
+        while end > start {
+            let Some(last) = body[start..end].chars().next_back() else {
+                break;
+            };
+            let trim = match last {
+                '.' | ',' | ';' | ':' | '!' | '?' | ']' | '}' => true,
+                ')' => {
+                    let slice = &body[start..end];
+                    let opens = slice.bytes().filter(|&b| b == b'(').count();
+                    let closes = slice.bytes().filter(|&b| b == b')').count();
+                    closes > opens
+                }
+                _ => false,
+            };
+            if trim {
+                end -= last.len_utf8();
+            } else {
+                break;
+            }
+        }
+        let scheme_len = if body[start..].starts_with("https://") {
+            8
+        } else {
+            7
+        };
+        if end > start + scheme_len {
+            out.push(start..end);
+        }
+        i = end.max(start + 1);
+    }
+    out
+}
+
+fn build_compact_rich_text(
+    body: &str,
+    font: TextStyle,
+    pal: &Palette,
+    content_max_w: f32,
+    key: Option<String>,
+) -> El {
+    let mut t = text(body)
+        .font(font)
+        .color(pal.fg)
+        .max_w(content_max_w)
+        .min_w(0.0)
+        .wrap()
+        .wrap_anywhere();
+    if let Some(k) = key {
+        t = t.key(k);
+    }
+    let urls = extract_url_ranges(body);
+    if !urls.is_empty() {
+        let link_color = pal.blue;
+        let hover_paint = LinkPaint::new().color(pal.accent).underline(pal.accent);
+        let mut link_spans = Vec::with_capacity(urls.len());
+        for range in urls {
+            let url = body[range.clone()].to_owned();
+            link_spans.push(Span::new(range.start, range.end).color(link_color));
+            t = t.link(Link::new(range, url.clone()).href(url).hover(hover_paint));
+        }
+        t = t.spans(link_spans).on_link(|cs: &mut BubbleCardState, url: &str, _tx: &mut Tx| {
+            let target = url.to_owned();
+            if let Some(ref main) = cs.main_handle {
+                main.update_if(move |st, _| {
+                    st.emit(UiAction::OpenExternalUrl(target));
+                    false
+                });
+            }
+        });
+    }
+    t
 }
 
 fn compact_media_chip(
@@ -664,9 +796,12 @@ fn compact_media_chip(
     label: &str,
     room_id: String,
     pal: &Palette,
+    content_max_w: f32,
 ) -> El {
     row()
-        .w_full()
+        .w(content_max_w.min(220.0))
+        .max_w(content_max_w)
+        .min_w(0.0)
         .px(8.0)
         .py(6.0)
         .gap(7.0)

@@ -105,6 +105,46 @@ pub(super) fn rail_on_displays(
     }
 }
 
+/// Resolves a surface-local pointer position (`drag.window_point()`) into monitor-space
+/// coordinates across the asynchronous Wayland `Rect -> FullScreen` surface transition.
+///
+/// Before the compositor shifts the surface origin from `(rest_origin.0, rest_origin.1)` to
+/// `(0, 0)`, `window_pt` is offset by `rest_origin`; once shifted, `window_pt` is already in
+/// monitor coordinates. Comparing continuity against `last_screen` detects the exact event
+/// where the origin shifts with zero teleport or oscillation, and latches `origin_shifted`.
+pub(crate) fn resolve_drag_screen_point(
+    window_pt: [f32; 2],
+    rest_origin: [f32; 2],
+    drag_fullscreen: bool,
+    live_fs: bool,
+    origin_shifted: &mut bool,
+    last_screen: [f32; 2],
+) -> [f32; 2] {
+    let shift_dist = rest_origin[0].hypot(rest_origin[1]);
+    if *origin_shifted || shift_dist < 1.0 {
+        return window_pt;
+    }
+    let cand_rect = [rest_origin[0] + window_pt[0], rest_origin[1] + window_pt[1]];
+    if !drag_fullscreen {
+        return cand_rect;
+    }
+    if shift_dist < 48.0 {
+        if live_fs {
+            *origin_shifted = true;
+            return window_pt;
+        }
+        return cand_rect;
+    }
+    let d_rect = (cand_rect[0] - last_screen[0]).hypot(cand_rect[1] - last_screen[1]);
+    let d_fs = (window_pt[0] - last_screen[0]).hypot(window_pt[1] - last_screen[1]);
+    if d_fs < d_rect {
+        *origin_shifted = true;
+        window_pt
+    } else {
+        cand_rect
+    }
+}
+
 pub(super) fn rail_view(s: &BubbleRailState, cx: &mut Cx<BubbleRailState>) -> El {
     let pal = s.snap.theme.palette();
     let (surf_w_raw, surf_h_raw) = cx.window_size();
@@ -118,18 +158,21 @@ pub(super) fn rail_view(s: &BubbleRailState, cx: &mut Cx<BubbleRailState>) -> El
     } else {
         s.rest_rect[3].max(96.0)
     };
-    let is_fs = s.drag_fullscreen || (surf_w >= s.viewport_w - 4.0 && surf_h >= s.viewport_h - 4.0);
-    let vw = if is_fs && surf_w > 200.0 {
+    // Only use FullScreen `(0, 0)` origin once the overlay surface has ACTUALLY resized
+    // beyond the tight rest rect — never prematurely on the same frame `set_placement` was queued.
+    let surf_is_fs = surf_w > s.rest_rect[2] + 32.0
+        || (surf_w >= s.viewport_w - 4.0 && surf_h >= s.viewport_h - 4.0);
+    let vw = if surf_is_fs && surf_w > 200.0 {
         surf_w
     } else {
         s.viewport_w
     };
-    let vh = if is_fs && surf_h > 200.0 {
+    let vh = if surf_is_fs && surf_h > 200.0 {
         surf_h
     } else {
         s.viewport_h
     };
-    let (surf_origin_x, surf_origin_y) = if is_fs {
+    let (surf_origin_x, surf_origin_y) = if surf_is_fs {
         (0.0, 0.0)
     } else {
         (s.rest_rect[0], s.rest_rect[1])
@@ -178,6 +221,12 @@ pub(super) fn rail_view(s: &BubbleRailState, cx: &mut Cx<BubbleRailState>) -> El
                 }
             }
         });
+
+    // While actively dragging on the FullScreen canvas, mark the root hit-active so the
+    // Wayland input region covers the entire drag plane and keeps the grab cursor steady.
+    if s.dragging && surf_is_fs {
+        root = root.hit().cursor(Cursor::Grabbing);
+    }
 
     // Build vertical bubble rows anchored cleanly at `(rail_left, rail_top)` in monitor space,
     // translated into the current surface frame (tight `Rect` at rest, `FullScreen` during drag).
@@ -309,17 +358,10 @@ fn build_bubble_slot(
             let min_y = 18.0;
             let max_y = (vh_live - stack_h - 18.0).max(min_y);
 
-            // Detect whether pointer coords are currently in FullScreen (origin 0,0) or tight Rect frame.
-            let live_fs = rs.surface_w >= vw_live - 8.0 && rs.surface_h >= vh_live - 8.0;
-            let coord_is_fs = live_fs
-                || (rs.drag_fullscreen
-                    && ((rs.rest_rect[0] > 24.0 && drag.x > rs.rest_rect[2] + 16.0)
-                        || (rs.rest_rect[1] > 24.0 && drag.y > rs.rest_rect[3] + 16.0)));
-            let origin = if coord_is_fs {
-                [0.0, 0.0]
-            } else {
-                [rs.rest_rect[0], rs.rest_rect[1]]
-            };
+            let live_fs = rs.surface_w > rs.rest_rect[2] + 32.0
+                || (rs.surface_w >= vw_live - 8.0 && rs.surface_h >= vh_live - 8.0);
+            let wpt = drag.window_point();
+            let rest_origin = [rs.rest_rect[0], rs.rest_rect[1]];
 
             match drag.phase {
                 Phase::Down => {
@@ -330,15 +372,26 @@ fn build_bubble_slot(
                         rs.snap.rail_y_ratio,
                         total_pinned,
                     );
-                    let down_screen = [origin[0] + drag.start_x, origin[1] + drag.start_y];
+                    let down_origin = if live_fs { [0.0, 0.0] } else { rest_origin };
+                    let down_screen = [down_origin[0] + wpt[0], down_origin[1] + wpt[1]];
                     rs.drag_start_screen = down_screen;
+                    rs.drag_last_screen = down_screen;
                     rs.drag_grab_offset = [down_screen[0] - cur_x, down_screen[1] - cur_y];
+                    rs.drag_origin_shifted = live_fs;
                     rs.dragging = false;
                     rs.drag_live_left_x = cur_x;
                     rs.drag_live_top_y = cur_y;
                 }
                 Phase::Move => {
-                    let ptr_screen = [origin[0] + drag.x, origin[1] + drag.y];
+                    let ptr_screen = resolve_drag_screen_point(
+                        wpt,
+                        rest_origin,
+                        rs.drag_fullscreen,
+                        live_fs,
+                        &mut rs.drag_origin_shifted,
+                        rs.drag_last_screen,
+                    );
+                    rs.drag_last_screen = ptr_screen;
                     let dist = (ptr_screen[0] - rs.drag_start_screen[0])
                         .hypot(ptr_screen[1] - rs.drag_start_screen[1]);
                     if !rs.dragging && dist > DRAG_START_THRESHOLD {
@@ -349,10 +402,15 @@ fn build_bubble_slot(
                             h.set_placement(Some(OverlayPlacement::FullScreen));
                             rs.drag_fullscreen = true;
                         }
-                        if rs.snap.any_card_open
-                            && let Some(ref main) = rs.main_handle
-                        {
-                            main.update(|st, _| st.collapse_bubble_card());
+                        if let Some(ref main) = rs.main_handle {
+                            let collapse = rs.snap.any_card_open;
+                            main.update_if(move |st, _| {
+                                st.bubbles.drag_active = true;
+                                if collapse {
+                                    st.collapse_bubble_card();
+                                }
+                                false
+                            });
                         }
                     }
                     if rs.dragging {
@@ -373,6 +431,7 @@ fn build_bubble_slot(
                     let live_x = rs.drag_live_left_x;
                     let live_y = rs.drag_live_top_y;
                     rs.dragging = false;
+                    rs.drag_origin_shifted = false;
                     if drag.cancelled() {
                         if rs.drag_fullscreen
                             && let Some(ref h) = rs.self_handle
@@ -386,6 +445,14 @@ fn build_bubble_slot(
                             }));
                             rs.drag_fullscreen = false;
                         }
+                        if let Some(ref main) = rs.main_handle {
+                            main.update_if(|st, _| {
+                                st.bubbles.drag_active = false;
+                                st.bubbles.last_rail_rect = None;
+                                st.sync_bubble_overlays(false);
+                                false
+                            });
+                        }
                         return;
                     }
                     if was_dragging {
@@ -393,10 +460,15 @@ fn build_bubble_slot(
                         let span_y = (max_y - min_y).max(1.0);
                         let rx = ((live_x - min_x) / span_x).clamp(0.0, 1.0);
                         let ry = ((live_y - min_y) / span_y).clamp(0.0, 1.0);
+                        // Optimistically update local snapshot ratios so the bubble never flashes
+                        // back to its pre-drag coordinates for 1 frame before main responds.
+                        rs.snap.rail_x_ratio = rx;
+                        rs.snap.rail_y_ratio = ry;
+                        rs.snap.edge = effective_side_from_x(live_x, vw_live);
                         rs.drag_fullscreen = false;
                         if let Some(ref main) = rs.main_handle {
                             main.update(move |st, _| {
-                                // Force rail rest-rect re-application after FullScreen drag ends.
+                                st.bubbles.drag_active = false;
                                 st.bubbles.last_rail_rect = None;
                                 st.commit_bubble_drag(rx, ry);
                             });

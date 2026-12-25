@@ -825,3 +825,196 @@ fn write_private_atomic_replaces_file_with_0600_mode() {
     }
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn bubble_drag_screen_point_bridges_rect_to_fullscreen_without_jump() {
+    use crate::bubbles::resolve_drag_screen_point;
+
+    let rest_origin = [1302.0, 340.0];
+    let mut shifted = false;
+    let mut last = [1558.0, 382.0];
+
+    // Before FullScreen is requested: always adds rest_origin.
+    let p1 = resolve_drag_screen_point([248.0, 42.0], rest_origin, false, false, &mut shifted, last);
+    assert_eq!(p1, [1550.0, 382.0]);
+    assert!(!shifted);
+    last = p1;
+
+    // After FullScreen is requested and even after surface_w resized, if compositor
+    // still delivers Rect-local pointer coords, keep using rest_origin with zero teleport.
+    let p2 = resolve_drag_screen_point([238.0, 44.0], rest_origin, true, true, &mut shifted, last);
+    assert_eq!(p2, [1540.0, 384.0]);
+    assert!(!shifted);
+    last = p2;
+
+    // Once compositor shifts surface origin to (0, 0), window_pt jumps by +rest_origin -> latch shifted.
+    let p3 = resolve_drag_screen_point([1532.0, 385.0], rest_origin, true, true, &mut shifted, last);
+    assert_eq!(p3, [1532.0, 385.0]);
+    assert!(shifted);
+    last = p3;
+
+    // Dragging all the way to the top-left corner stays in FullScreen coordinates (never flips back).
+    let p4 = resolve_drag_screen_point([40.0, 30.0], rest_origin, true, true, &mut shifted, last);
+    assert_eq!(p4, [40.0, 30.0]);
+    assert!(shifted);
+}
+
+#[test]
+fn extract_url_ranges_handles_multiple_urls_and_balanced_parens() {
+    use crate::bubbles::extract_url_ranges;
+
+    let sample = "Check https://example.test/items?a=1&b=2, and (https://en.example.org/wiki/Rust_(lang)).";
+    let ranges = extract_url_ranges(sample);
+    let urls: Vec<&str> = ranges.into_iter().map(|r| &sample[r]).collect();
+    assert_eq!(
+        urls,
+        vec![
+            "https://example.test/items?a=1&b=2",
+            "https://en.example.org/wiki/Rust_(lang)",
+        ]
+    );
+}
+
+#[test]
+fn pip_card_long_unbroken_url_wraps_inside_bubble_and_keeps_timestamp_visible() {
+    use crate::bubbles::{
+        BubbleCardMode, BubbleCardState, BubbleChatSnapshot, BubbleEdge, BubbleMessageSnapshot,
+        CARD_SURFACE_H, CARD_SURFACE_W, build_card_overlay_spec,
+    };
+
+    let long_url = "https://example.test/collections/very-long-unbroken-catalog-item?filter.v.option.color=midnight-blue&sort=best-selling";
+    let chat = BubbleChatSnapshot {
+        room_id: "!r:srv".into(),
+        clean_name: "Demo Contact".into(),
+        subtitle: "Direct message".into(),
+        typing_text: None,
+        is_group: false,
+        is_encrypted: false,
+        is_muted: false,
+        pinned_open: false,
+        avatar: None,
+        bridge: None,
+        bridge_account: None,
+        messages: vec![
+            BubbleMessageSnapshot {
+                event_id: "$short1".into(),
+                sender: "@me:srv".into(),
+                sender_name: "Me".into(),
+                sender_avatar: None,
+                is_own: true,
+                grouped_with_prev: false,
+                last_in_group: true,
+                show_date_divider: None,
+                time_label: "21:34".into(),
+                body: "Gracias!".into(),
+                kind: chat_state::MessageKind::Text,
+                media_caption: None,
+                media_image: None,
+                media_mxc: None,
+                media_encrypted: false,
+                media_keys: None,
+                media_filename: None,
+                media_mimetype: None,
+                media_duration_ms: None,
+                reply_to: None,
+                reactions: Vec::new(),
+                is_read_by_other: true,
+                is_redacted: false,
+                is_edited: false,
+                is_pending_send: false,
+                send_error: None,
+                is_audio_active: false,
+                is_audio_playing: false,
+            },
+            BubbleMessageSnapshot {
+                event_id: "$url1".into(),
+                sender: "@alice:srv".into(),
+                sender_name: "Alice".into(),
+                sender_avatar: None,
+                is_own: false,
+                grouped_with_prev: false,
+                last_in_group: true,
+                show_date_divider: Some("Today".into()),
+                time_label: "21:35".into(),
+                body: long_url.into(),
+                kind: chat_state::MessageKind::Text,
+                media_caption: None,
+                media_image: None,
+                media_mxc: None,
+                media_encrypted: false,
+                media_keys: None,
+                media_filename: None,
+                media_mimetype: None,
+                media_duration_ms: None,
+                reply_to: None,
+                reactions: Vec::new(),
+                is_read_by_other: false,
+                is_redacted: false,
+                is_edited: false,
+                is_pending_send: false,
+                send_error: None,
+                is_audio_active: false,
+                is_audio_playing: false,
+            },
+        ],
+        loading_history: false,
+        has_more_history: false,
+        oldest_timeline_id: None,
+        unread_below: 0,
+        reply_to: None,
+        quick_emoji_open: false,
+        initial_draft: String::new(),
+        composer_reset_gen: 1,
+        scroll_bottom_gen: 1,
+        focus_composer_gen: 1,
+    };
+
+    let card_spec = build_card_overlay_spec(false);
+    let card_state = BubbleCardState {
+        revision: 1,
+        edge: BubbleEdge::Right,
+        mode: BubbleCardMode::Chat(Box::new(chat)),
+        ..Default::default()
+    };
+    let mut rt = Runtime::new(
+        card_state,
+        card_spec.view,
+        (CARD_SURFACE_W, CARD_SURFACE_H),
+        Env::new(true, 1.0),
+    );
+    rt.frame(0.0);
+
+    let els = rt.elements();
+    let find_rect = |key: &str| {
+        els.iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing element {key}"))
+            .rect
+    };
+
+    let short_bubble = find_rect("bb-bubble-$short1");
+    let bubble = find_rect("bb-bubble-$url1");
+    let body = find_rect("bb-text-$url1");
+    let meta = find_rect("bb-meta-$url1");
+
+    assert!(
+        short_bubble[2] < 130.0,
+        "short message bubble must shrink-wrap snugly, got {short_bubble:?}"
+    );
+    assert!(
+        bubble[2] <= 253.0,
+        "bubble width must stay within 252pt max_w, got {bubble:?}"
+    );
+    assert!(
+        body[0] >= bubble[0] - 0.5 && body[0] + body[2] <= bubble[0] + bubble[2] + 0.5,
+        "wrapped URL text must stay strictly inside bubble bounds: body={body:?} bubble={bubble:?}"
+    );
+    assert!(
+        body[3] > 32.0,
+        "long unbroken URL must wrap onto multiple lines, got body={body:?}"
+    );
+    assert!(
+        meta[0] >= bubble[0] - 0.5 && meta[0] + meta[2] <= bubble[0] + bubble[2] + 0.5,
+        "timestamp meta row must stay strictly inside bubble bounds: meta={meta:?} bubble={bubble:?}"
+    );
+}

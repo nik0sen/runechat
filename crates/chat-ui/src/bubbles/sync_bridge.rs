@@ -534,7 +534,7 @@ impl UiState {
                     });
                     self.bubbles.last_rail_fingerprint = rail_fp;
                 }
-                if rect_changed || !self.bubbles.rail_visible {
+                if !self.bubbles.drag_active && (rect_changed || !self.bubbles.rail_visible) {
                     rail.set_placement(Some(OverlayPlacement::Rect {
                         x: rest_rect[0],
                         y: rest_rect[1],
@@ -542,6 +542,8 @@ impl UiState {
                         height: rest_rect[3],
                     }));
                     self.bubbles.last_rail_rect = Some(rest_rect);
+                } else if self.bubbles.drag_active {
+                    self.bubbles.last_rail_rect = None;
                 }
                 if !self.bubbles.rail_visible {
                     rail.show();
@@ -550,6 +552,7 @@ impl UiState {
             } else if self.bubbles.rail_visible {
                 rail.hide();
                 self.bubbles.rail_visible = false;
+                self.bubbles.drag_active = false;
                 self.bubbles.last_rail_fingerprint = 0;
                 self.bubbles.last_rail_rect = None;
             }

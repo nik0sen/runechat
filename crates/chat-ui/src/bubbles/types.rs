@@ -321,7 +321,9 @@ pub struct BubbleRailState {
     /// Live 2D drag state (0 compositor calls mid-drag once expanded to `FullScreen`).
     pub dragging: bool,
     pub drag_start_screen: [f32; 2],
+    pub drag_last_screen: [f32; 2],
     pub drag_grab_offset: [f32; 2],
+    pub drag_origin_shifted: bool,
     pub drag_live_left_x: f32,
     pub drag_live_top_y: f32,
 }
@@ -341,7 +343,9 @@ impl Default for BubbleRailState {
             drag_fullscreen: false,
             dragging: false,
             drag_start_screen: [0.0, 0.0],
+            drag_last_screen: [0.0, 0.0],
             drag_grab_offset: [0.0, 0.0],
+            drag_origin_shifted: false,
             drag_live_left_x: 1520.0,
             drag_live_top_y: 300.0,
         }
@@ -414,6 +418,9 @@ pub struct BubbleManager {
     pub last_rail_rect: Option<[f32; 4]>,
     pub last_card_rect: Option<[f32; 4]>,
     pub last_card_outside: Option<rune::OutsideArea>,
+    /// True while the user is actively dragging the bubble rail in `FullScreen` mode
+    /// (prevents `sync_bubble_overlays` from shrinking placement back to `Rect` mid-drag).
+    pub drag_active: bool,
     pub rail_caps: OverlayCapabilities,
     pub matrix_prefs_applied: bool,
     pub rail_handle: Option<OverlayHandle<BubbleRailState>>,
@@ -451,6 +458,7 @@ impl Default for BubbleManager {
             last_rail_rect: None,
             last_card_rect: None,
             last_card_outside: None,
+            drag_active: false,
             rail_caps: OverlayCapabilities::default(),
             matrix_prefs_applied: false,
             rail_handle: None,

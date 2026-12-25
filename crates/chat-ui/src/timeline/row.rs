@@ -78,21 +78,23 @@ pub(super) fn build_message_row_opts(
     }
 
     if msg.unread_marker_above && !in_thread_panel {
+        let line_color = pal.tint(pal.accent, 0.45);
         wrapper = wrapper.child(
             row()
                 .w_full()
-                .py(6.0)
+                .py(7.0)
                 .gap(8.0)
                 .center_y()
-                .child(el().grow(1.0).h(1.5).fill(pal.red))
+                .child(el().grow(1.0).h(1.0).fill(line_color))
                 .child(
-                    el().px(8.0)
-                        .py(1.5)
+                    el().px(9.0)
+                        .py(2.0)
                         .radius(pal.radii.pill)
-                        .fill(pal.tint(pal.red, 0.2))
-                        .child(text("NEW MESSAGES").font(TYPE_BADGE).color(pal.red)),
+                        .fill(pal.tint(pal.accent, 0.14))
+                        .border(1.0, pal.tint(pal.accent, 0.35))
+                        .child(text("NEW MESSAGES").font(TYPE_BADGE).color(pal.accent)),
                 )
-                .child(el().grow(1.0).h(1.5).fill(pal.red)),
+                .child(el().grow(1.0).h(1.0).fill(line_color)),
         );
     }
 

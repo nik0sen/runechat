@@ -82,7 +82,7 @@ pub(super) fn card_on_focus(s: &mut BubbleCardState, focused: bool, _tx: &mut Tx
         .is_some_and(|h| h.capabilities().outside == OverlaySupport::Supported);
 
     if let Some(ref main) = s.main_handle {
-        main.update(move |st, _| {
+        main.update_if(move |st, _| {
             st.bubbles.card_focused = focused;
             if focused
                 && !st.bubbles.card_scrolled_up
@@ -94,7 +94,9 @@ pub(super) fn card_on_focus(s: &mut BubbleCardState, focused: bool, _tx: &mut Tx
                     .is_some_and(|r| r.initial_paginated && r.has_numeric_unread())
             {
                 st.mark_room_read(&rid, None);
+                return true;
             }
+            false
         });
     }
 
@@ -162,7 +164,9 @@ fn build_mini_chat(
     let edge_sign = if is_right { 1.0 } else { -1.0 };
     let edge_x = if is_right { 1.0 } else { 0.0 };
 
-    let header = build_card_header(chat, is_right, pal);
+    let header = rune::memo("bb-card-header", (s.revision, s.edge), || {
+        build_card_header(chat, is_right, pal)
+    });
     let timeline = build_card_timeline(s, chat, pal, kit);
     let composer = build_card_composer(s, chat, pal);
 
@@ -515,7 +519,10 @@ fn build_card_composer(
             let draft = cs.composer_edit.text.clone();
             if let Some(ref main) = cs.main_handle {
                 let rid = rid_change.clone();
-                main.update(move |st, _| st.update_bubble_draft(&rid, draft));
+                main.update_if(move |st, _| {
+                    st.update_bubble_draft(&rid, draft);
+                    false
+                });
             }
         })
         .on_input_paste(

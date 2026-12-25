@@ -124,10 +124,10 @@ impl UiState {
         };
         img.warm();
         self.loaded_images.insert(cache_key.clone(), img);
-        self.loaded_image_lru.push_back(cache_key);
+        self.loaded_image_lru.push_back(cache_key.clone());
         self.enforce_image_cache_cap();
         self.media_ver = self.media_ver.wrapping_add(1);
-        if self.bubbles.rail_visible {
+        if self.bubbles.rail_visible && self.is_media_relevant_to_bubbles(&cache_key) {
             self.sync_bubble_overlays(false);
         }
     }

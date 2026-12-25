@@ -174,8 +174,9 @@ pub(super) fn build_peek_pill(
         .on_hover_change(move |rs: &mut BubbleRailState, hovered: bool, _tx: &mut Tx| {
             if let Some(ref main) = rs.main_handle {
                 let rid = rid_hover.clone();
-                main.update(move |st, tx| {
+                main.update_if(move |st, tx| {
                     st.set_bubble_peek_hovered(&rid, hovered, tx);
+                    false
                 });
             }
         })

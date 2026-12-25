@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.1
 // Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 
-use chat_state::{MessageKind, strip_bridge_suffix};
+use std::collections::HashMap;
+
+use chat_state::{BridgeAccount, BridgeKind, MessageKind, strip_bridge_suffix};
 
 use super::types::{
     BubbleCardMode, BubbleChatSnapshot, BubbleItemSnapshot, BubbleMenuSnapshot,
@@ -11,7 +13,11 @@ use super::types::{
 use crate::state::UiState;
 
 impl UiState {
-    fn build_bubble_item(&self, room_id: &str) -> BubbleItemSnapshot {
+    fn build_bubble_item(
+        &self,
+        room_id: &str,
+        bridge_accounts: &HashMap<String, (BridgeKind, BridgeAccount)>,
+    ) -> BubbleItemSnapshot {
         let Some(room) = self.chat.rooms.get(room_id) else {
             return BubbleItemSnapshot {
                 room_id: room_id.to_owned(),
@@ -30,14 +36,13 @@ impl UiState {
                 peek: None,
             };
         };
-        let bridge_acc = self.chat.bridge_account_for_room(room_id);
+        let bridge_acc = bridge_accounts.get(room_id);
         let effective_bridge = room
             .bridge
             .as_ref()
-            .or_else(|| bridge_acc.as_ref().map(|(b, _)| b))
+            .or_else(|| bridge_acc.map(|(b, _)| b))
             .cloned();
         let account = bridge_acc
-            .as_ref()
             .filter(|(b, _)| effective_bridge.as_ref() == Some(b))
             .map(|(_, a)| a.clone());
         let raw_name = room.display_name();
@@ -92,10 +97,11 @@ impl UiState {
     }
 
     pub(crate) fn build_bubble_rail_snapshot(&self) -> BubbleRailSnapshot {
+        let bridge_accounts = self.chat.room_bridge_accounts();
         let mut items = Vec::new();
         let mut overflow_items = Vec::new();
         for (i, rid) in self.bubbles.settings.pinned_rooms.iter().enumerate() {
-            let item = self.build_bubble_item(rid);
+            let item = self.build_bubble_item(rid, &bridge_accounts);
             if i < MAX_VISIBLE_BUBBLES {
                 items.push(item);
             } else {

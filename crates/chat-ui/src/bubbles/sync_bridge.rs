@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.1
 // Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
 use chat_state::{MessageKind, StagedAttachment, strip_bridge_suffix};
@@ -12,7 +14,7 @@ use super::types::{
 };
 use super::{
     CARD_SURFACE_H, CARD_SURFACE_W, MENU_SURFACE_H, MENU_SURFACE_W, compute_card_outside_area,
-    compute_rail_pos, rail_stack_height,
+    compute_rail_pos, compute_rail_rest_rect, rail_stack_height,
 };
 use crate::state::{UiAction, UiState};
 
@@ -260,8 +262,52 @@ impl UiState {
         }
     }
 
+    /// Returns true if a decoded media `cache_key` belongs to any pinned bubble avatar or
+    /// the expanded PiP card's visible messages/sender avatars.
+    pub fn is_media_relevant_to_bubbles(&self, cache_key: &str) -> bool {
+        if self.bubbles.settings.pinned_rooms.is_empty() {
+            return false;
+        }
+        if let Some(mxc) = cache_key.strip_prefix("a:") {
+            for rid in &self.bubbles.settings.pinned_rooms {
+                if self
+                    .chat
+                    .rooms
+                    .get(rid)
+                    .and_then(|r| r.meta.avatar.as_deref())
+                    == Some(mxc)
+                {
+                    return true;
+                }
+            }
+            if let Some(exp_rid) = &self.bubbles.expanded_room_id
+                && let Some(room) = self.chat.rooms.get(exp_rid)
+            {
+                let start = room.projected.len().saturating_sub(MAX_CARD_MESSAGES);
+                for msg in &room.projected[start..] {
+                    if msg.sender_avatar.as_deref() == Some(mxc) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        if let Some(mxc) = cache_key.strip_prefix("m:")
+            && let Some(exp_rid) = &self.bubbles.expanded_room_id
+            && let Some(room) = self.chat.rooms.get(exp_rid)
+        {
+            let start = room.projected.len().saturating_sub(MAX_CARD_MESSAGES);
+            for msg in &room.projected[start..] {
+                if msg.media_mxc.as_deref() == Some(mxc) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Runs inside `UiState::poll_timers` to expire live peeks, end first-pin previews,
-    /// and detect newly finished async avatar decodes so overlays repaint immediately.
+    /// and detect newly finished async avatar/media decodes so overlays repaint immediately.
     pub fn poll_bubble_timers(&mut self, tx: &mut Tx) -> bool {
         let now = Instant::now();
         let mut changed = self.bubbles.expire_peeks(now);
@@ -269,10 +315,10 @@ impl UiState {
             tx.wake_after_key(BUBBLE_PEEK_WAKE, delay);
         }
 
-        // Detect newly decoded pinned-bubble avatars (ImageCache wakes main, not overlays!).
-        let mask = self.compute_bubble_avatar_ready_mask();
-        if mask != self.bubbles.last_avatar_ready_mask {
-            self.bubbles.last_avatar_ready_mask = mask;
+        // Detect newly decoded pinned-bubble avatars & expanded card media (ImageCache wakes main, not overlays!).
+        let ready_hash = self.compute_bubble_media_ready_hash();
+        if ready_hash != self.bubbles.last_media_ready_hash {
+            self.bubbles.last_media_ready_hash = ready_hash;
             changed = true;
         }
 
@@ -283,29 +329,131 @@ impl UiState {
         changed
     }
 
-    fn compute_bubble_avatar_ready_mask(&self) -> u64 {
-        let mut mask = 0u64;
-        for (idx, rid) in self.bubbles.settings.pinned_rooms.iter().take(12).enumerate() {
-            if let Some(room) = self.chat.rooms.get(rid)
-                && self.is_media_ready(room.meta.avatar.as_deref(), true)
-            {
-                mask |= 1u64 << idx;
-            }
+    fn compute_bubble_media_ready_hash(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        for rid in &self.bubbles.settings.pinned_rooms {
+            rid.hash(&mut h);
+            let ready = self
+                .chat
+                .rooms
+                .get(rid)
+                .is_some_and(|r| self.is_media_ready(r.meta.avatar.as_deref(), true));
+            ready.hash(&mut h);
         }
-        // Also track readiness of the last 24 inline media items in the expanded bubble.
         if let Some(exp_rid) = &self.bubbles.expanded_room_id
             && let Some(room) = self.chat.rooms.get(exp_rid)
         {
-            let start = room.projected.len().saturating_sub(24);
-            for (i, msg) in room.projected[start..].iter().enumerate() {
-                if self.is_media_ready(msg.media_mxc.as_deref(), false) {
-                    mask |= 1u64 << (16 + i);
-                }
+            exp_rid.hash(&mut h);
+            let start = room.projected.len().saturating_sub(MAX_CARD_MESSAGES);
+            for msg in &room.projected[start..] {
+                self.is_media_ready(msg.media_mxc.as_deref(), false).hash(&mut h);
+                self.is_media_ready(msg.sender_avatar.as_deref(), true).hash(&mut h);
             }
         }
-        mask
+        h.finish()
     }
 
+    fn compute_rail_fingerprint(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        self.theme_ver.hash(&mut h);
+        std::mem::discriminant(&self.bubbles.settings.edge).hash(&mut h);
+        self.bubbles.settings.effective_x_ratio().to_bits().hash(&mut h);
+        self.bubbles.settings.rail_y_ratio.to_bits().hash(&mut h);
+        self.bubbles.viewport_w.to_bits().hash(&mut h);
+        self.bubbles.viewport_h.to_bits().hash(&mut h);
+        self.bubbles.overflow_open.hash(&mut h);
+        self.bubbles.expanded_room_id.hash(&mut h);
+        self.bubbles.context_menu_room_id.hash(&mut h);
+        for rid in &self.bubbles.settings.pinned_rooms {
+            rid.hash(&mut h);
+            if let Some(room) = self.chat.rooms.get(rid) {
+                room.display_name().hash(&mut h);
+                room.meta.avatar.hash(&mut h);
+                self.is_media_ready(room.meta.avatar.as_deref(), true).hash(&mut h);
+                room.bridge.hash(&mut h);
+                room.meta.unread_highlights.hash(&mut h);
+                room.meta.unread_notifications.hash(&mut h);
+                room.meta.unread_messages.hash(&mut h);
+                room.meta.marked_unread.hash(&mut h);
+                room.is_muted.hash(&mut h);
+                (!room.typing_users.is_empty()).hash(&mut h);
+            }
+            if let Some(p) = self.bubbles.peeks.iter().find(|p| &p.room_id == rid) {
+                true.hash(&mut h);
+                p.event_id.hash(&mut h);
+                p.body.hash(&mut h);
+                p.burst_count.hash(&mut h);
+                p.highlight.hash(&mut h);
+            } else {
+                false.hash(&mut h);
+            }
+        }
+        h.finish()
+    }
+
+    fn compute_card_fingerprint(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        self.theme_ver.hash(&mut h);
+        std::mem::discriminant(&self.bubbles.settings.edge).hash(&mut h);
+        self.bubbles.pinned_open.hash(&mut h);
+        self.bubbles.reply_to.hash(&mut h);
+        self.bubbles.quick_emoji_open.hash(&mut h);
+        self.bubbles.composer_reset_gen.hash(&mut h);
+        self.bubbles.scroll_bottom_gen.hash(&mut h);
+        self.bubbles.focus_composer_gen.hash(&mut h);
+        self.bubbles.card_scrolled_up.hash(&mut h);
+        if let Some(ref rid) = self.bubbles.context_menu_room_id {
+            1u8.hash(&mut h);
+            rid.hash(&mut h);
+            if let Some(room) = self.chat.rooms.get(rid) {
+                room.display_name().hash(&mut h);
+                room.meta.avatar.hash(&mut h);
+                self.is_media_ready(room.meta.avatar.as_deref(), true).hash(&mut h);
+                room.has_any_unread().hash(&mut h);
+                room.is_muted.hash(&mut h);
+            }
+        } else if let Some(ref rid) = self.bubbles.expanded_room_id {
+            2u8.hash(&mut h);
+            rid.hash(&mut h);
+            if let Some(room) = self.chat.rooms.get(rid) {
+                room.display_name().hash(&mut h);
+                room.meta.avatar.hash(&mut h);
+                self.is_media_ready(room.meta.avatar.as_deref(), true).hash(&mut h);
+                room.typing_users.hash(&mut h);
+                room.is_muted.hash(&mut h);
+                room.loading_history.hash(&mut h);
+                room.has_more_history.hash(&mut h);
+                room.meta.unread_highlights.hash(&mut h);
+                room.meta.unread_notifications.hash(&mut h);
+                room.meta.unread_messages.hash(&mut h);
+                room.projected.len().hash(&mut h);
+                let start = room.projected.len().saturating_sub(MAX_CARD_MESSAGES);
+                for msg in &room.projected[start..] {
+                    msg.event_id.hash(&mut h);
+                    msg.body.hash(&mut h);
+                    msg.is_edited.hash(&mut h);
+                    msg.is_pending.hash(&mut h);
+                    msg.send_error.hash(&mut h);
+                    msg.reactions.len().hash(&mut h);
+                    for rx in &msg.reactions {
+                        rx.key.hash(&mut h);
+                        rx.count.hash(&mut h);
+                        rx.own_event_id.is_some().hash(&mut h);
+                    }
+                    msg.read_by.is_empty().hash(&mut h);
+                    self.is_media_ready(msg.media_mxc.as_deref(), false).hash(&mut h);
+                    self.is_media_ready(msg.sender_avatar.as_deref(), true).hash(&mut h);
+                    if self.audio.active_event_id.as_deref() == Some(msg.event_id.as_str()) {
+                        true.hash(&mut h);
+                        self.audio.playing.hash(&mut h);
+                    }
+                }
+            }
+        } else {
+            0u8.hash(&mut h);
+        }
+        h.finish()
+    }
 
     pub(crate) fn current_card_outside_area(&self) -> rune::OutsideArea {
         let is_menu = self.bubbles.context_menu_room_id.is_some();
@@ -334,7 +482,8 @@ impl UiState {
     }
 
     /// Pushes current immutable snapshots and visibility/placement updates to both
-    /// native bubble overlays. Safe to call frequently (no-op when handles unattached).
+    /// native bubble overlays. Deduplicates redraws and Wayland surface commits via
+    /// scoped fingerprints & cached placement/outside values.
     pub fn sync_bubble_overlays(&mut self, animated: bool) {
         let show_rail = self.bubbles.should_show_rail(self.chat.window_focused);
         let want_card = show_rail
@@ -344,13 +493,48 @@ impl UiState {
         // 1. Sync Rail Overlay
         if let Some(rail) = self.bubbles.rail_handle.clone() {
             if show_rail {
-                let snap = self.build_bubble_rail_snapshot();
-                rail.update(move |rs, tx| {
-                    rs.snap = snap;
-                    if animated {
-                        tx.animated();
-                    }
-                });
+                let rail_fp = self.compute_rail_fingerprint();
+                let rest_rect = compute_rail_rest_rect(
+                    self.bubbles.viewport_w,
+                    self.bubbles.viewport_h,
+                    self.bubbles.settings.effective_x_ratio(),
+                    self.bubbles.settings.rail_y_ratio,
+                    self.bubbles.settings.pinned_rooms.len(),
+                    !self.bubbles.peeks.is_empty(),
+                    self.bubbles.overflow_open,
+                );
+                let rect_changed = self.bubbles.last_rail_rect != Some(rest_rect);
+                let need_update = !self.bubbles.rail_visible
+                    || rail_fp != self.bubbles.last_rail_fingerprint
+                    || rect_changed;
+
+                if need_update {
+                    let snap = self.build_bubble_rail_snapshot();
+                    let vw = self.bubbles.viewport_w;
+                    let vh = self.bubbles.viewport_h;
+                    rail.update(move |rs, tx| {
+                        rs.snap = snap;
+                        rs.viewport_w = vw;
+                        rs.viewport_h = vh;
+                        rs.rest_rect = rest_rect;
+                        if !rs.dragging {
+                            rs.drag_fullscreen = false;
+                        }
+                        if animated {
+                            tx.animated();
+                        }
+                    });
+                    self.bubbles.last_rail_fingerprint = rail_fp;
+                }
+                if rect_changed || !self.bubbles.rail_visible {
+                    rail.set_placement(Some(OverlayPlacement::Rect {
+                        x: rest_rect[0],
+                        y: rest_rect[1],
+                        width: rest_rect[2],
+                        height: rest_rect[3],
+                    }));
+                    self.bubbles.last_rail_rect = Some(rest_rect);
+                }
                 if !self.bubbles.rail_visible {
                     rail.show();
                     self.bubbles.rail_visible = true;
@@ -358,6 +542,8 @@ impl UiState {
             } else if self.bubbles.rail_visible {
                 rail.hide();
                 self.bubbles.rail_visible = false;
+                self.bubbles.last_rail_fingerprint = 0;
+                self.bubbles.last_rail_rect = None;
             }
         }
 
@@ -365,10 +551,6 @@ impl UiState {
         if let Some(card) = self.bubbles.card_handle.clone() {
             if want_card {
                 let is_menu = self.bubbles.context_menu_room_id.is_some();
-                let mode = self.build_bubble_card_mode();
-                let theme = self.theme;
-                let edge = self.bubbles.settings.edge;
-                let rev = self.bubbles.revision;
                 let (surf_w, surf_h) = if is_menu {
                     (MENU_SURFACE_W, MENU_SURFACE_H)
                 } else {
@@ -384,57 +566,87 @@ impl UiState {
                     card.release_keys();
                     card.hide();
                     self.bubbles.card_visible = false;
+                    self.bubbles.last_card_fingerprint = 0;
+                    self.bubbles.last_card_rect = None;
+                    self.bubbles.last_card_outside = None;
                 }
 
-                card.update(move |cs, tx| {
-                    cs.revision = rev;
-                    cs.theme = theme;
-                    cs.edge = edge;
-                    if let BubbleCardMode::Chat(ref chat) = mode {
-                        if chat.composer_reset_gen != cs.last_composer_reset_gen {
-                            cs.last_composer_reset_gen = chat.composer_reset_gen;
-                            cs.composer_edit.replace_text(chat.initial_draft.clone());
+                let card_fp = self.compute_card_fingerprint();
+                if !self.bubbles.card_visible || card_fp != self.bubbles.last_card_fingerprint {
+                    let mode = self.build_bubble_card_mode();
+                    let theme = self.theme;
+                    let edge = self.bubbles.settings.edge;
+                    let rev = card_fp;
+                    card.update(move |cs, tx| {
+                        cs.revision = rev;
+                        cs.theme = theme;
+                        cs.edge = edge;
+                        if let BubbleCardMode::Chat(ref chat) = mode {
+                            if chat.composer_reset_gen != cs.last_composer_reset_gen {
+                                cs.last_composer_reset_gen = chat.composer_reset_gen;
+                                cs.composer_edit.replace_text(chat.initial_draft.clone());
+                            }
+                            if chat.scroll_bottom_gen != cs.last_scroll_bottom_gen {
+                                cs.last_scroll_bottom_gen = chat.scroll_bottom_gen;
+                                cs.scrolled_up = false;
+                                tx.scroll_to_bottom("bubble-chat-scroll");
+                            }
+                            if chat.focus_composer_gen != cs.last_focus_composer_gen {
+                                cs.last_focus_composer_gen = chat.focus_composer_gen;
+                                tx.focus("bubble-composer", false);
+                            }
                         }
-                        if chat.scroll_bottom_gen != cs.last_scroll_bottom_gen {
-                            cs.last_scroll_bottom_gen = chat.scroll_bottom_gen;
-                            cs.scrolled_up = false;
-                            tx.scroll_to_bottom("bubble-chat-scroll");
+                        cs.mode = mode;
+                        if animated {
+                            tx.animated();
                         }
-                        if chat.focus_composer_gen != cs.last_focus_composer_gen {
-                            cs.last_focus_composer_gen = chat.focus_composer_gen;
-                            tx.focus("bubble-composer", false);
-                        }
-                    }
-                    cs.mode = mode;
-                    if animated {
-                        tx.animated();
-                    }
-                });
+                    });
+                    self.bubbles.last_card_fingerprint = card_fp;
+                }
 
+                let next_rect = [
+                    self.bubbles.card_left_x,
+                    self.bubbles.card_top_y,
+                    surf_w,
+                    surf_h,
+                ];
                 let rect_placement = Some(OverlayPlacement::Rect {
-                    x: self.bubbles.card_left_x,
-                    y: self.bubbles.card_top_y,
-                    width: surf_w,
-                    height: surf_h,
+                    x: next_rect[0],
+                    y: next_rect[1],
+                    width: next_rect[2],
+                    height: next_rect[3],
                 });
 
                 if !self.bubbles.card_visible {
                     card.resize((surf_w, surf_h));
                     card.set_placement(rect_placement);
+                    self.bubbles.last_card_rect = Some(next_rect);
                     if !self.bubbles.pinned_open {
-                        card.set_outside(Some(self.current_card_outside_area()));
+                        let area = self.current_card_outside_area();
+                        card.set_outside(Some(area.clone()));
+                        self.bubbles.last_card_outside = Some(area);
                         card.request_keys();
                     } else {
                         card.set_outside(None);
+                        self.bubbles.last_card_outside = None;
                     }
                     card.show();
                     self.bubbles.card_visible = true;
                     self.bubbles.last_card_is_menu = Some(is_menu);
                 } else {
-                    // In-place update (same size): update rect position & rail hole only.
-                    card.set_placement(rect_placement);
+                    if self.bubbles.last_card_rect != Some(next_rect) {
+                        card.set_placement(rect_placement);
+                        self.bubbles.last_card_rect = Some(next_rect);
+                    }
                     if !self.bubbles.pinned_open {
-                        card.set_outside(Some(self.current_card_outside_area()));
+                        let area = self.current_card_outside_area();
+                        if self.bubbles.last_card_outside.as_ref() != Some(&area) {
+                            card.set_outside(Some(area.clone()));
+                            self.bubbles.last_card_outside = Some(area);
+                        }
+                    } else if self.bubbles.last_card_outside.is_some() {
+                        card.set_outside(None);
+                        self.bubbles.last_card_outside = None;
                     }
                 }
             } else if self.bubbles.card_visible {
@@ -443,6 +655,9 @@ impl UiState {
                 card.hide();
                 self.bubbles.card_visible = false;
                 self.bubbles.last_card_is_menu = None;
+                self.bubbles.last_card_fingerprint = 0;
+                self.bubbles.last_card_rect = None;
+                self.bubbles.last_card_outside = None;
             }
         }
     }

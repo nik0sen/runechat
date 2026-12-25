@@ -21,7 +21,7 @@ pub const MAX_PINNED_BUBBLES: usize = 12;
 const MAX_SIMULTANEOUS_PEEKS: usize = 2;
 pub(super) const MAX_CARD_MESSAGES: usize = 40;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BubbleEdge {
     #[default]
@@ -300,22 +300,39 @@ pub enum BubbleCardMode {
 pub struct BubbleRailState {
     pub snap: BubbleRailSnapshot,
     pub main_handle: Option<AppHandle<UiState>>,
+    pub self_handle: Option<OverlayHandle<BubbleRailState>>,
     pub viewport_w: f32,
     pub viewport_h: f32,
-    /// Live 2D drag state inside the full-screen click-through overlay (0 compositor calls mid-drag).
+    pub surface_w: f32,
+    pub surface_h: f32,
+    /// Tight rest-state `[x, y, width, height]` placement rect in monitor logical points.
+    pub rest_rect: [f32; 4],
+    /// True while the overlay has been temporarily expanded to `FullScreen` for 2D dragging.
+    pub drag_fullscreen: bool,
+    /// Live 2D drag state (0 compositor calls mid-drag once expanded to `FullScreen`).
     pub dragging: bool,
+    pub drag_start_screen: [f32; 2],
+    pub drag_grab_offset: [f32; 2],
     pub drag_live_left_x: f32,
     pub drag_live_top_y: f32,
 }
 
 impl Default for BubbleRailState {
     fn default() -> Self {
+        let rest = super::compute_rail_rest_rect(1600.0, 900.0, 1.0, 0.42, 1, false, false);
         Self {
             snap: BubbleRailSnapshot::default(),
             main_handle: None,
+            self_handle: None,
             viewport_w: 1600.0,
             viewport_h: 900.0,
+            surface_w: rest[2],
+            surface_h: rest[3],
+            rest_rect: rest,
+            drag_fullscreen: false,
             dragging: false,
+            drag_start_screen: [0.0, 0.0],
+            drag_grab_offset: [0.0, 0.0],
             drag_live_left_x: 1520.0,
             drag_live_top_y: 300.0,
         }
@@ -382,7 +399,12 @@ pub struct BubbleManager {
     pub rail_visible: bool,
     pub card_visible: bool,
     pub last_card_is_menu: Option<bool>,
-    pub last_avatar_ready_mask: u64,
+    pub last_media_ready_hash: u64,
+    pub last_rail_fingerprint: u64,
+    pub last_card_fingerprint: u64,
+    pub last_rail_rect: Option<[f32; 4]>,
+    pub last_card_rect: Option<[f32; 4]>,
+    pub last_card_outside: Option<rune::OutsideArea>,
     pub matrix_prefs_applied: bool,
     pub rail_handle: Option<OverlayHandle<BubbleRailState>>,
     pub card_handle: Option<OverlayHandle<BubbleCardState>>,
@@ -413,7 +435,12 @@ impl Default for BubbleManager {
             rail_visible: false,
             card_visible: false,
             last_card_is_menu: None,
-            last_avatar_ready_mask: 0,
+            last_media_ready_hash: 0,
+            last_rail_fingerprint: 0,
+            last_card_fingerprint: 0,
+            last_rail_rect: None,
+            last_card_rect: None,
+            last_card_outside: None,
             matrix_prefs_applied: false,
             rail_handle: None,
             card_handle: None,

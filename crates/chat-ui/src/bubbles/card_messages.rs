@@ -23,74 +23,77 @@ pub(super) fn build_card_timeline(
     pal: &Palette,
     kit: &Kit,
 ) -> El {
-    let mut rows = col().w_full().px(10.0).py(8.0);
+    let rows = rune::memo("bb-card-rows", (s.revision, s.edge), || {
+        let mut rows = col().w_full().px(10.0).py(8.0);
 
-    if chat.has_more_history && !chat.messages.is_empty() {
-        let rid_more = chat.room_id.clone();
-        let oldest = chat.oldest_timeline_id;
-        let label = if chat.loading_history {
-            "Loading earlier…"
-        } else {
-            "Load earlier messages"
-        };
-        rows = rows.child(
-            row()
-                .w_full()
-                .pb(8.0)
-                .justify_center()
-                .child(
-                    el().px(9.0)
-                        .py(3.5)
-                        .radius(pal.radii.pill)
-                        .fill(pal.bg_mid)
-                        .hover_fill(pal.bg_elevated)
-                        .border(1.0, pal.border_subtle)
-                        .cursor(Cursor::Pointer)
-                        .on_press(move |cs: &mut BubbleCardState| {
-                            if let Some(max_id) = oldest
-                                && let Some(ref main) = cs.main_handle
-                            {
-                                let rid = rid_more.clone();
-                                main.update(move |st, _| {
-                                    if let Some(r) = st.chat.rooms.get_mut(&rid)
-                                        && !r.loading_history
-                                    {
-                                        r.loading_history = true;
-                                        st.emit(UiAction::LoadOlder {
-                                            room_id: rid.clone(),
-                                            max_timeline_id: max_id,
-                                        });
-                                        st.bubbles.bump();
-                                        st.sync_bubble_overlays(false);
-                                    }
-                                });
-                            }
-                        })
-                        .child(text(label).font(TYPE_BADGE).color(pal.fg_muted)),
-                ),
-        );
-    }
-
-    if chat.messages.is_empty() {
-        rows = rows.child(
-            el().w_full()
-                .py(40.0)
-                .center()
-                .child(
-                    text(if chat.loading_history {
-                        "Loading conversation…"
-                    } else {
-                        "No messages yet"
-                    })
-                    .font(TYPE_META)
-                    .color(pal.fg_muted),
-                ),
-        );
-    } else {
-        for msg in &chat.messages {
-            rows = rows.child(build_compact_message(chat, msg, pal));
+        if chat.has_more_history && !chat.messages.is_empty() {
+            let rid_more = chat.room_id.clone();
+            let oldest = chat.oldest_timeline_id;
+            let label = if chat.loading_history {
+                "Loading earlier…"
+            } else {
+                "Load earlier messages"
+            };
+            rows = rows.child(
+                row()
+                    .w_full()
+                    .pb(8.0)
+                    .justify_center()
+                    .child(
+                        el().px(9.0)
+                            .py(3.5)
+                            .radius(pal.radii.pill)
+                            .fill(pal.bg_mid)
+                            .hover_fill(pal.bg_elevated)
+                            .border(1.0, pal.border_subtle)
+                            .cursor(Cursor::Pointer)
+                            .on_press(move |cs: &mut BubbleCardState| {
+                                if let Some(max_id) = oldest
+                                    && let Some(ref main) = cs.main_handle
+                                {
+                                    let rid = rid_more.clone();
+                                    main.update(move |st, _| {
+                                        if let Some(r) = st.chat.rooms.get_mut(&rid)
+                                            && !r.loading_history
+                                        {
+                                            r.loading_history = true;
+                                            st.emit(UiAction::LoadOlder {
+                                                room_id: rid.clone(),
+                                                max_timeline_id: max_id,
+                                            });
+                                            st.bubbles.bump();
+                                            st.sync_bubble_overlays(false);
+                                        }
+                                    });
+                                }
+                            })
+                            .child(text(label).font(TYPE_BADGE).color(pal.fg_muted)),
+                    ),
+            );
         }
-    }
+
+        if chat.messages.is_empty() {
+            rows = rows.child(
+                el().w_full()
+                    .py(40.0)
+                    .center()
+                    .child(
+                        text(if chat.loading_history {
+                            "Loading conversation…"
+                        } else {
+                            "No messages yet"
+                        })
+                        .font(TYPE_META)
+                        .color(pal.fg_muted),
+                    ),
+            );
+        } else {
+            for msg in &chat.messages {
+                rows = rows.child(build_compact_message(chat, msg, pal));
+            }
+        }
+        rows
+    });
 
     let scroll = col()
         .key("bubble-chat-scroll")
@@ -105,7 +108,7 @@ pub(super) fn build_card_timeline(
             let changed = cs.scrolled_up != far;
             cs.scrolled_up = far;
             if changed && let Some(ref main) = cs.main_handle {
-                main.update(move |st, _| {
+                main.update_if(move |st, _| {
                     st.bubbles.card_scrolled_up = far;
                     if !far
                         && st.bubbles.card_focused
@@ -117,7 +120,9 @@ pub(super) fn build_card_timeline(
                             .is_some_and(|r| r.has_numeric_unread())
                     {
                         st.mark_room_read(&rid, None);
+                        return true;
                     }
+                    false
                 });
             }
             changed
@@ -145,8 +150,9 @@ pub(super) fn build_card_timeline(
                     cs.scrolled_up = false;
                     tx.scroll_to_bottom("bubble-chat-scroll");
                     if let Some(ref main) = cs.main_handle {
-                        main.update(|st, _| {
+                        main.update_if(|st, _| {
                             st.bubbles.card_scrolled_up = false;
+                            false
                         });
                     }
                 })

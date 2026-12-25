@@ -737,7 +737,7 @@ fn bubble_rail_and_card_views_render_in_headless_runtime() {
     st.toggle_bubble_room("!pip:srv", Some(&mut tx));
     st.handle_live_sync_for_bubbles(&["!pip:srv".to_owned()], &mut tx);
 
-    let rail_spec = crate::build_rail_overlay_spec(crate::BubbleEdge::Right, false);
+    let rail_spec = crate::build_rail_overlay_spec(false);
     let rail_state = crate::BubbleRailState {
         snap: st.build_bubble_rail_snapshot(),
         ..Default::default()
@@ -749,7 +749,7 @@ fn bubble_rail_and_card_views_render_in_headless_runtime() {
     assert!(rail_keys.iter().any(|k| k == "bb-peek-!pip:srv"));
 
     st.expand_bubble_room("!pip:srv", Some(0));
-    let card_spec = crate::build_card_overlay_spec(crate::BubbleEdge::Right, false);
+    let card_spec = crate::build_card_overlay_spec(false);
     let card_state = crate::BubbleCardState {
         theme: st.theme,
         edge: crate::BubbleEdge::Right,

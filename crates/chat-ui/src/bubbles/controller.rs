@@ -263,10 +263,12 @@ impl UiState {
         if let Some(card) = &self.bubbles.card_handle {
             if self.bubbles.pinned_open {
                 card.set_outside(None);
+                self.bubbles.last_card_outside = None;
                 card.release_keys();
             } else {
                 let area = self.current_card_outside_area();
-                card.set_outside(Some(area));
+                card.set_outside(Some(area.clone()));
+                self.bubbles.last_card_outside = Some(area);
                 card.request_keys();
             }
         }
@@ -360,6 +362,12 @@ impl UiState {
     }
 
     pub fn on_main_window_focus_for_bubbles(&mut self, focused: bool) {
+        if self.bubbles.settings.pinned_rooms.is_empty()
+            && !self.bubbles.rail_visible
+            && !self.bubbles.card_visible
+        {
+            return;
+        }
         if focused && self.bubbles.settings.auto_hide_when_focused {
             self.bubbles.preview_until = None;
             self.collapse_bubble_card_inner(false);

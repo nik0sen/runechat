@@ -29,16 +29,13 @@ pub use types::{
 };
 
 use rune::{
-    Align, ExclusiveZone, KeyPolicy, OverlayInput, OverlayOptions, OverlaySpec, OutsideArea,
-    OutsideHoleFrame, ScreenEdge, WaylandLayer,
+    ExclusiveZone, KeyPolicy, OverlayInput, OverlayOptions, OverlayPlacement, OverlaySpec,
+    OutsideArea, OutsideHoleFrame, ScreenEdge, WaylandLayer,
 };
 
 // ─── Shared Geometry Constants (logical points) ───────────────────────────────
 
-/// Fixed logical width of the `span_edge` rail overlay (64pt bubble lane + 10pt gap
-/// + 266pt peek-pill lane + 16pt inward shadow bleed).
-pub const RAIL_SURFACE_WIDTH: f32 = 356.0;
-/// Distance from screen edge to the rail overlay.
+/// Minimum horizontal margin from screen left/right edge for floating bubbles.
 pub const RAIL_EDGE_MARGIN: f32 = 10.0;
 /// Width of the circular bubble column inside the rail (54pt slot + 6pt outer bleed).
 pub const RAIL_BUBBLE_LANE_W: f32 = 60.0;
@@ -65,13 +62,11 @@ pub const MENU_HEIGHT: f32 = 258.0;
 pub const MENU_SURFACE_W: f32 = MENU_WIDTH + CARD_SHADOW_BLEED * 2.0;
 pub const MENU_SURFACE_H: f32 = MENU_HEIGHT + CARD_SHADOW_BLEED * 2.0;
 
-/// Margin from screen edge to the card overlay so it clears the bubble rail cleanly.
-/// (`RAIL_EDGE_MARGIN` 10 + `RAIL_BUBBLE_LANE_W` 60 + 8pt air - `CARD_SHADOW_BLEED` 16 = 62pt).
-pub const CARD_EDGE_MARGIN: f32 = 62.0;
-
-/// Horizontal inward drag distance (pt) required to preview & commit an edge flip.
-pub const EDGE_FLIP_THRESHOLD: f32 = 170.0;
-/// Minimum pointer travel (pt) before a press turns into a rail drag gesture.
+/// Gap between the bubble rail lane and the expanded card/menu interior edge.
+pub const CARD_RAIL_GAP: f32 = 8.0;
+/// Distance (pt) within which a dragged bubble gently snaps flush to the screen edge.
+pub const EDGE_MAGNET_SNAP: f32 = 14.0;
+/// Minimum pointer travel (pt) before a press turns into a free-drag gesture.
 pub const DRAG_START_THRESHOLD: f32 = 6.0;
 
 /// Computes the vertical height of the visible bubble stack in logical points.
@@ -90,7 +85,22 @@ pub fn rail_stack_height(total_pinned: usize) -> f32 {
     slots + overflow + 20.0
 }
 
-/// Computes the rail stack's top Y offset inside a `span_edge` viewport of height `viewport_h`.
+/// Computes the bubble stack's `(left_x, top_y)` origin inside the clear viewport.
+pub fn compute_rail_pos(
+    viewport_w: f32,
+    viewport_h: f32,
+    rail_x_ratio: f32,
+    rail_y_ratio: f32,
+    total_pinned: usize,
+) -> (f32, f32) {
+    let min_x = RAIL_EDGE_MARGIN;
+    let max_x = (viewport_w - RAIL_BUBBLE_LANE_W - RAIL_EDGE_MARGIN).max(min_x);
+    let x = (min_x + rail_x_ratio.clamp(0.0, 1.0) * (max_x - min_x)).round();
+    let y = compute_rail_top_y(viewport_h, rail_y_ratio, total_pinned);
+    (x, y)
+}
+
+/// Computes the rail stack's top Y offset inside a viewport of height `viewport_h`.
 pub fn compute_rail_top_y(viewport_h: f32, rail_y_ratio: f32, total_pinned: usize) -> f32 {
     let stack_h = rail_stack_height(total_pinned);
     let min_y = 18.0;
@@ -99,52 +109,80 @@ pub fn compute_rail_top_y(viewport_h: f32, rail_y_ratio: f32, total_pinned: usiz
     (min_y + rail_y_ratio.clamp(0.0, 1.0) * span).round()
 }
 
-/// Computes the Y center of visible bubble slot `slot_idx` inside the rail viewport.
+/// Determines which horizontal side (`Right` vs `Left`) the bubble stack sits on so
+/// live peeks, hover pills, and expanded PiP cards open toward the open screen interior.
+pub fn effective_side_from_x(rail_left_x: f32, viewport_w: f32) -> BubbleEdge {
+    if rail_left_x + RAIL_BUBBLE_LANE_W * 0.5 >= viewport_w * 0.5 {
+        BubbleEdge::Right
+    } else {
+        BubbleEdge::Left
+    }
+}
+
+/// Computes the Y center of visible bubble slot `slot_idx` inside the viewport.
 pub fn bubble_slot_center_y(rail_top_y: f32, slot_idx: usize) -> f32 {
-    // 14pt top drag-handle/air allowance inside the stack container.
+    // 14pt top air allowance inside the stack container.
     rail_top_y + 14.0 + slot_idx as f32 * (BUBBLE_SLOT_SIZE + BUBBLE_SLOT_GAP) + BUBBLE_SLOT_SIZE * 0.5
 }
 
-/// Computes the clamped top-Y inset (`Align::Start`) for the card/menu overlay surface
-/// so it vertically aligns with the clicked bubble while remaining inside the display.
-pub fn compute_card_top_y(viewport_h: f32, anchor_center_y: f32, surface_h: f32) -> f32 {
+/// Computes the clamped `(left_x, top_y)` and effective side for the card/menu overlay
+/// surface positioned right beside a bubble stack at `rail_left_x`.
+pub fn compute_card_rect(
+    viewport_w: f32,
+    viewport_h: f32,
+    rail_left_x: f32,
+    anchor_center_y: f32,
+    surface_w: f32,
+    surface_h: f32,
+) -> (f32, f32, BubbleEdge) {
+    let side = effective_side_from_x(rail_left_x, viewport_w);
+    let raw_x = match side {
+        // Bubbles on right half -> open card to the left of the bubbles.
+        BubbleEdge::Right => rail_left_x - CARD_RAIL_GAP - surface_w + CARD_SHADOW_BLEED,
+        // Bubbles on left half -> open card to the right of the bubbles.
+        BubbleEdge::Left => rail_left_x + RAIL_BUBBLE_LANE_W + CARD_RAIL_GAP - CARD_SHADOW_BLEED,
+    };
+    let min_x = 4.0;
+    let max_x = (viewport_w - surface_w - 4.0).max(min_x);
+    let card_x = raw_x.clamp(min_x, max_x).round();
+
     let min_y = 8.0;
     let max_y = (viewport_h - surface_h - 8.0).max(min_y);
-    (anchor_center_y - surface_h * 0.5)
+    let card_y = (anchor_center_y - surface_h * 0.5)
         .clamp(min_y, max_y)
-        .round()
+        .round();
+    (card_x, card_y, side)
 }
 
 /// Computes the Wayland `OutsideArea` (in `OutsideHoleFrame::Overlay` coordinates) for
 /// `runechat-bubble-card` so clicks outside collapse the card while clicks on the card
-/// itself and on the adjacent `runechat-bubbles-rail` pass straight through to the rail.
+/// itself and on the adjacent bubble stack pass straight through to the rail.
 pub fn compute_card_outside_area(
-    edge: BubbleEdge,
+    card_left_x: f32,
+    card_top_y: f32,
     card_surface_w: f32,
     card_surface_h: f32,
-    card_top_y: f32,
+    rail_left_x: f32,
     rail_top_y: f32,
     rail_stack_h: f32,
 ) -> OutsideArea {
     let card_hole = [0.0, 0.0, card_surface_w, card_surface_h];
-    let rail_hole_w = RAIL_BUBBLE_LANE_W + RAIL_EDGE_MARGIN + 24.0;
-    let rail_hole_y = rail_top_y - card_top_y - 16.0;
-    let rail_hole_h = (rail_stack_h + 32.0).max(80.0);
-    let rail_hole_x = match edge {
-        // Card sits to the left of the Right-edge rail: extend hole rightward past card box.
-        BubbleEdge::Right => card_surface_w - CARD_SHADOW_BLEED,
-        // Card sits to the right of the Left-edge rail: extend hole leftward (negative X).
-        BubbleEdge::Left => -(rail_hole_w - CARD_SHADOW_BLEED),
-    };
+    let rail_hole = [
+        rail_left_x - card_left_x - 14.0,
+        rail_top_y - card_top_y - 14.0,
+        RAIL_BUBBLE_LANE_W + 28.0,
+        (rail_stack_h + 28.0).max(80.0),
+    ];
     OutsideArea {
-        holes: vec![card_hole, [rail_hole_x, rail_hole_y, rail_hole_w, rail_hole_h]],
+        holes: vec![card_hole, rail_hole],
         bands: [0.0; 4],
     }
 }
 
-/// Constructs the `OverlaySpec` for the persistent floating bubble rail & live-peek strip.
+/// Constructs the `OverlaySpec` for the free-floating bubble canvas (`OverlayPlacement::FullScreen`
+/// + `OverlayInput::Regions` click-through + `KeyPolicy::None` zero focus stealing).
 pub fn build_rail_overlay_spec(
-    edge: BubbleEdge,
+    _edge: BubbleEdge,
     above_fullscreen: bool,
 ) -> OverlaySpec<BubbleRailState> {
     let layer = if above_fullscreen {
@@ -154,18 +192,13 @@ pub fn build_rail_overlay_spec(
     };
     let spec = OverlaySpec::new(
         "runechat-bubbles-rail",
-        (RAIL_SURFACE_WIDTH, 720.0),
+        (1600.0, 900.0),
         rail::rail_view,
     )
-    .edge(edge.to_screen_edge())
-    .margin(RAIL_EDGE_MARGIN)
-    .align(Align::Start)
-    .inset(0.0)
     .wayland_layer(layer)
     .exclusive_zone(ExclusiveZone::None)
-    .span_edge(true)
-    .span_insets(8.0, 8.0)
     .options(OverlayOptions {
+        placement: Some(OverlayPlacement::FullScreen),
         input: OverlayInput::Regions,
         keys: KeyPolicy::None,
         prewarm: false,
@@ -182,7 +215,7 @@ pub fn build_rail_overlay_spec(
 
 /// Constructs the `OverlaySpec` for the on-demand PiP mini-chat card / context menu.
 pub fn build_card_overlay_spec(
-    edge: BubbleEdge,
+    _edge: BubbleEdge,
     above_fullscreen: bool,
 ) -> OverlaySpec<BubbleCardState> {
     let layer = if above_fullscreen {
@@ -195,13 +228,15 @@ pub fn build_card_overlay_spec(
         (CARD_SURFACE_W, CARD_SURFACE_H),
         card::card_view,
     )
-    .edge(edge.to_screen_edge())
-    .margin(CARD_EDGE_MARGIN)
-    .align(Align::Start)
-    .inset(80.0)
     .wayland_layer(layer)
     .exclusive_zone(ExclusiveZone::None)
     .options(OverlayOptions {
+        placement: Some(OverlayPlacement::Rect {
+            x: 80.0,
+            y: 80.0,
+            width: CARD_SURFACE_W,
+            height: CARD_SURFACE_H,
+        }),
         input: OverlayInput::Regions,
         keys: KeyPolicy::Exclusive,
         inhibit_shortcuts: false,

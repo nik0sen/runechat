@@ -106,6 +106,7 @@ impl UiState {
             revision: self.bubbles.revision ^ self.chat.state_revision ^ self.media_ver ^ self.theme_ver,
             theme: self.theme,
             edge: self.bubbles.settings.edge,
+            rail_x_ratio: self.bubbles.settings.effective_x_ratio(),
             rail_y_ratio: self.bubbles.settings.rail_y_ratio,
             items,
             overflow_items,

@@ -11,7 +11,8 @@ use super::types::{
     MAX_VISIBLE_BUBBLES, sanitize_bubble_settings,
 };
 use super::{
-    CARD_SURFACE_H, MENU_SURFACE_H, bubble_slot_center_y, compute_card_top_y, compute_rail_top_y,
+    CARD_SURFACE_H, CARD_SURFACE_W, MENU_SURFACE_H, MENU_SURFACE_W, bubble_slot_center_y,
+    compute_card_rect, compute_rail_pos, effective_side_from_x,
 };
 use crate::state::{UiAction, UiState};
 
@@ -139,14 +140,25 @@ impl UiState {
                 .unwrap_or(0)
                 .min(MAX_VISIBLE_BUBBLES.saturating_sub(1))
         });
-        let rail_top = compute_rail_top_y(
+        let (rail_left, rail_top) = compute_rail_pos(
+            self.bubbles.viewport_w,
             self.bubbles.viewport_h,
+            self.bubbles.settings.effective_x_ratio(),
             self.bubbles.settings.rail_y_ratio,
             self.bubbles.settings.pinned_rooms.len(),
         );
         let anchor_y = bubble_slot_center_y(rail_top, idx);
-        self.bubbles.card_top_y =
-            compute_card_top_y(self.bubbles.viewport_h, anchor_y, CARD_SURFACE_H);
+        let (cx, cy, side) = compute_card_rect(
+            self.bubbles.viewport_w,
+            self.bubbles.viewport_h,
+            rail_left,
+            anchor_y,
+            CARD_SURFACE_W,
+            CARD_SURFACE_H,
+        );
+        self.bubbles.card_left_x = cx;
+        self.bubbles.card_top_y = cy;
+        self.bubbles.settings.edge = side;
 
         // Ensure projected timeline exists and trigger non-clobbering hydration if needed.
         self.chat.ensure_room_projected(room_id);
@@ -195,14 +207,25 @@ impl UiState {
                 .unwrap_or(0)
                 .min(MAX_VISIBLE_BUBBLES.saturating_sub(1))
         });
-        let rail_top = compute_rail_top_y(
+        let (rail_left, rail_top) = compute_rail_pos(
+            self.bubbles.viewport_w,
             self.bubbles.viewport_h,
+            self.bubbles.settings.effective_x_ratio(),
             self.bubbles.settings.rail_y_ratio,
             self.bubbles.settings.pinned_rooms.len(),
         );
         let anchor_y = bubble_slot_center_y(rail_top, idx);
-        self.bubbles.card_top_y =
-            compute_card_top_y(self.bubbles.viewport_h, anchor_y, MENU_SURFACE_H);
+        let (cx, cy, side) = compute_card_rect(
+            self.bubbles.viewport_w,
+            self.bubbles.viewport_h,
+            rail_left,
+            anchor_y,
+            MENU_SURFACE_W,
+            MENU_SURFACE_H,
+        );
+        self.bubbles.card_left_x = cx;
+        self.bubbles.card_top_y = cy;
+        self.bubbles.settings.edge = side;
 
         self.bubbles.bump();
         self.sync_bubble_overlays(true);
@@ -252,33 +275,29 @@ impl UiState {
     }
 
     pub fn set_bubble_edge(&mut self, edge: BubbleEdge) {
-        if self.bubbles.settings.edge == edge {
-            return;
-        }
         self.bubbles.settings.edge = edge;
+        self.bubbles.settings.rail_x_ratio = Some(match edge {
+            BubbleEdge::Right => 1.0,
+            BubbleEdge::Left => 0.0,
+        });
         self.persist_bubble_settings(false);
-        if let Some(rail) = &self.bubbles.rail_handle {
-            rail.set_edge(edge.to_screen_edge());
-        }
-        if let Some(card) = &self.bubbles.card_handle {
-            card.set_edge(edge.to_screen_edge());
-        }
         self.bubbles.bump();
         self.sync_bubble_overlays(true);
     }
 
-    pub fn commit_bubble_drag(&mut self, new_y_ratio: f32, flip_edge: bool) {
-        self.bubbles.settings.rail_y_ratio = new_y_ratio.clamp(0.0, 1.0);
-        if flip_edge {
-            let next = self.bubbles.settings.edge.opposite();
-            self.bubbles.settings.edge = next;
-            if let Some(rail) = &self.bubbles.rail_handle {
-                rail.set_edge(next.to_screen_edge());
-            }
-            if let Some(card) = &self.bubbles.card_handle {
-                card.set_edge(next.to_screen_edge());
-            }
-        }
+    pub fn commit_bubble_drag(&mut self, new_x_ratio: f32, new_y_ratio: f32) {
+        let xr = new_x_ratio.clamp(0.0, 1.0);
+        let yr = new_y_ratio.clamp(0.0, 1.0);
+        self.bubbles.settings.rail_x_ratio = Some(xr);
+        self.bubbles.settings.rail_y_ratio = yr;
+        let (rail_left, _) = compute_rail_pos(
+            self.bubbles.viewport_w,
+            self.bubbles.viewport_h,
+            xr,
+            yr,
+            self.bubbles.settings.pinned_rooms.len(),
+        );
+        self.bubbles.settings.edge = effective_side_from_x(rail_left, self.bubbles.viewport_w);
         self.persist_bubble_settings(false);
         self.bubbles.bump();
         self.sync_bubble_overlays(true);

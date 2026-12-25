@@ -376,7 +376,7 @@ pub(super) fn build_settings(
                                 .color(pal.fg),
                         )
                         .child(
-                            text("Screen edge for floating PiP chat heads (you can also drag bubbles vertically or inward to flip edges)")
+                            text("Quick-snap edge for floating PiP chat heads (you can also drag bubbles freely anywhere on screen)")
                                 .font(TYPE_SUB)
                                 .color(pal.fg_muted)
                                 .wrap(),

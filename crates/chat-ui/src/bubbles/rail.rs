@@ -8,7 +8,9 @@ use rune::{
 };
 
 use super::{
-    BUBBLE_SLOT_GAP, BUBBLE_SLOT_SIZE, DRAG_START_THRESHOLD, EDGE_FLIP_THRESHOLD, RAIL_BUBBLE_LANE_W, BubbleEdge, BubbleItemSnapshot, BubbleRailState, compute_rail_top_y, rail_stack_height,
+    BUBBLE_SLOT_GAP, BUBBLE_SLOT_SIZE, DRAG_START_THRESHOLD, EDGE_MAGNET_SNAP,
+    RAIL_BUBBLE_LANE_W, RAIL_EDGE_MARGIN, BubbleEdge, BubbleItemSnapshot, BubbleRailState,
+    compute_rail_pos, effective_side_from_x, rail_stack_height,
 };
 use crate::icons::{self, ui_icon};
 use crate::sidebar::format_badge_count;
@@ -67,7 +69,8 @@ const TYPING_DOTS: &[DotCycleDot] = &[
 
 pub(super) fn rail_view(s: &BubbleRailState, cx: &mut Cx<BubbleRailState>) -> El {
     let pal = s.snap.theme.palette();
-    let (_, vp_h) = cx.window_size();
+    let (vp_w, vp_h) = cx.window_size();
+    let vw = if vp_w > 100.0 { vp_w } else { s.viewport_w };
     let vh = if vp_h > 100.0 { vp_h } else { s.viewport_h };
     let total_pinned = s.snap.items.len() + s.snap.overflow_items.len();
 
@@ -75,70 +78,39 @@ pub(super) fn rail_view(s: &BubbleRailState, cx: &mut Cx<BubbleRailState>) -> El
         return el().w_full().h_full();
     }
 
-    let is_right = s.snap.edge == BubbleEdge::Right;
-    let rail_top = if s.dragging {
-        s.drag_live_top_y
+    let (rail_left, rail_top) = if s.dragging {
+        (s.drag_live_left_x, s.drag_live_top_y)
     } else {
-        compute_rail_top_y(vh, s.snap.rail_y_ratio, total_pinned)
+        compute_rail_pos(vw, vh, s.snap.rail_x_ratio, s.snap.rail_y_ratio, total_pinned)
     };
+    let is_right = effective_side_from_x(rail_left, vw) == BubbleEdge::Right;
 
     let mut root = el()
         .key("bubble-rail-root")
         .w_full()
         .h_full()
         .on_layout(|rs: &mut BubbleRailState, rect| {
-            if rect[3] > 100.0 && (rs.viewport_h - rect[3]).abs() > 1.5 {
-                rs.viewport_h = rect[3];
-                let new_vh = rect[3];
+            let w_changed = rect[2] > 100.0 && (rs.viewport_w - rect[2]).abs() > 1.5;
+            let h_changed = rect[3] > 100.0 && (rs.viewport_h - rect[3]).abs() > 1.5;
+            if w_changed || h_changed {
+                if rect[2] > 100.0 {
+                    rs.viewport_w = rect[2];
+                }
+                if rect[3] > 100.0 {
+                    rs.viewport_h = rect[3];
+                }
+                let new_vw = rs.viewport_w;
+                let new_vh = rs.viewport_h;
                 if let Some(ref main) = rs.main_handle {
                     main.update(move |st, _| {
+                        st.bubbles.viewport_w = new_vw;
                         st.bubbles.viewport_h = new_vh;
                     });
                 }
             }
         });
 
-    // Subtle drag-to-flip magnetic cue while dragging inward past threshold.
-    if s.dragging && s.drag_flip_preview {
-        let target_label = match s.snap.edge {
-            BubbleEdge::Right => "Release to dock Left",
-            BubbleEdge::Left => "Release to dock Right",
-        };
-        let cue_icon = match s.snap.edge {
-            BubbleEdge::Right => &icons::CHEVRON_LEFT,
-            BubbleEdge::Left => &icons::CHEVRON_RIGHT,
-        };
-        let cue = glass_panel(
-            row()
-                .px(11.0)
-                .py(7.0)
-                .gap(6.0)
-                .center_y()
-                .child(ui_icon(cue_icon, 13.0, pal.accent))
-                .child(text(target_label).font(ui_style(12.0, 650.0)).color(pal.fg)),
-            &pal,
-            pal.radii.pill,
-            pal.tint(pal.bg_elevated, 0.96),
-        )
-        .shadow(
-            6.0,
-            18.0,
-            pal.tint(Color::BLACK, if pal.dark { 0.45 } else { 0.18 }),
-        );
-        let cue_top = (rail_top + 14.0).clamp(16.0, (vh - 52.0).max(16.0));
-        root = root.child(
-            el().key("bubble-flip-cue")
-                .pin(
-                    if is_right { Some(16.0) } else { None },
-                    Some(cue_top),
-                    if is_right { None } else { Some(16.0) },
-                    None,
-                )
-                .child(cue),
-        );
-    }
-
-    // Build vertical bubble rows anchored at `rail_top` on the chosen edge.
+    // Build vertical bubble rows anchored cleanly at `(rail_left, rail_top)`.
     let mut stack = col().gap(BUBBLE_SLOT_GAP).pt(14.0);
     if is_right {
         stack = stack.items_end();
@@ -152,6 +124,7 @@ pub(super) fn rail_view(s: &BubbleRailState, cx: &mut Cx<BubbleRailState>) -> El
             item,
             slot_idx,
             is_right,
+            vw,
             vh,
             total_pinned,
             &pal,
@@ -163,12 +136,15 @@ pub(super) fn rail_view(s: &BubbleRailState, cx: &mut Cx<BubbleRailState>) -> El
         stack = stack.child(build_overflow_slot(s, is_right, &pal));
     }
 
+    // Anchor right-side stacks by their right edge so hover pills & peeks grow leftward
+    // without ever shifting the bubble column's X coordinate.
+    let right_inset = (vw - (rail_left + RAIL_BUBBLE_LANE_W)).max(0.0);
     root = root.child(
         el().key("bubble-rail-stack")
             .pin(
-                if is_right { None } else { Some(0.0) },
+                if is_right { None } else { Some(rail_left) },
                 Some(rail_top),
-                if is_right { Some(0.0) } else { None },
+                if is_right { Some(right_inset) } else { None },
                 None,
             )
             .child(stack),
@@ -177,11 +153,13 @@ pub(super) fn rail_view(s: &BubbleRailState, cx: &mut Cx<BubbleRailState>) -> El
     root
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_bubble_slot(
     s: &BubbleRailState,
     item: &BubbleItemSnapshot,
     slot_idx: usize,
     is_right: bool,
+    viewport_w: f32,
     viewport_h: f32,
     total_pinned: usize,
     pal: &Palette,
@@ -215,7 +193,13 @@ fn build_bubble_slot(
         )
     };
 
+    let rid_drag = item.room_id.clone();
+    let rid_menu = item.room_id.clone();
+    let rid_mid = item.room_id.clone();
+    let rid_unpin = item.room_id.clone();
+
     let mut collar = el()
+        .key(format!("bb-disc-{}", item.room_id))
         .size(50.0, 50.0)
         .min_w(50.0)
         .min_h(50.0)
@@ -235,23 +219,6 @@ fn build_bubble_slot(
             20.0,
             pal.tint(Color::BLACK, if pal.dark { 0.38 } else { 0.14 }),
         )
-        .child(avatar_el);
-
-    if item.is_expanded {
-        collar = collar.shadow(0.0, 10.0, pal.tint(pal.accent, 0.35));
-    }
-
-    let rid_drag = item.room_id.clone();
-    let rid_menu = item.room_id.clone();
-    let rid_mid = item.room_id.clone();
-    let rid_unpin = item.room_id.clone();
-
-    let mut bubble_box = el()
-        .key(format!("bb-disc-{}", item.room_id))
-        .size(BUBBLE_SLOT_SIZE, BUBBLE_SLOT_SIZE)
-        .min_w(BUBBLE_SLOT_SIZE)
-        .min_h(BUBBLE_SLOT_SIZE)
-        .center()
         .cursor(if s.dragging {
             Cursor::Grabbing
         } else {
@@ -262,18 +229,25 @@ fn build_bubble_slot(
         .motion(motion::INSTANT)
         .hit()
         .on_drag(move |rs: &mut BubbleRailState, drag: &mut Drag, _tx: &mut Tx| {
+            let min_x = RAIL_EDGE_MARGIN;
+            let max_x = (viewport_w - RAIL_BUBBLE_LANE_W - RAIL_EDGE_MARGIN).max(min_x);
+            let stack_h = rail_stack_height(total_pinned);
+            let min_y = 18.0;
+            let max_y = (viewport_h - stack_h - 18.0).max(min_y);
+
             match drag.phase {
                 Phase::Down => {
-                    let cur_top = compute_rail_top_y(
+                    let (cur_x, cur_y) = compute_rail_pos(
+                        viewport_w,
                         viewport_h,
+                        rs.snap.rail_x_ratio,
                         rs.snap.rail_y_ratio,
                         total_pinned,
                     );
-                    drag.data = cur_top;
+                    drag.data_xy = [cur_x, cur_y];
                     rs.dragging = false;
-                    rs.drag_start_top_y = cur_top;
-                    rs.drag_live_top_y = cur_top;
-                    rs.drag_flip_preview = false;
+                    rs.drag_live_left_x = cur_x;
+                    rs.drag_live_top_y = cur_y;
                 }
                 Phase::Move => {
                     let dist = drag.dx.hypot(drag.dy);
@@ -286,35 +260,33 @@ fn build_bubble_slot(
                         }
                     }
                     if rs.dragging {
-                        let stack_h = rail_stack_height(total_pinned);
-                        let min_y = 18.0;
-                        let max_y = (viewport_h - stack_h - 18.0).max(min_y);
-                        rs.drag_live_top_y = (drag.data + drag.dy).clamp(min_y, max_y).round();
-                        let inward = match rs.snap.edge {
-                            BubbleEdge::Right => -drag.dx,
-                            BubbleEdge::Left => drag.dx,
-                        };
-                        rs.drag_flip_preview = inward > EDGE_FLIP_THRESHOLD;
+                        let mut nx = (drag.data_xy[0] + drag.dx).clamp(min_x, max_x);
+                        if (nx - min_x).abs() <= EDGE_MAGNET_SNAP {
+                            nx = min_x;
+                        } else if (max_x - nx).abs() <= EDGE_MAGNET_SNAP {
+                            nx = max_x;
+                        }
+                        let ny = (drag.data_xy[1] + drag.dy).clamp(min_y, max_y);
+                        rs.drag_live_left_x = nx.round();
+                        rs.drag_live_top_y = ny.round();
                     }
                 }
                 Phase::Up => {
                     let was_dragging = rs.dragging;
-                    let flip = rs.drag_flip_preview;
+                    let live_x = rs.drag_live_left_x;
                     let live_y = rs.drag_live_top_y;
                     rs.dragging = false;
-                    rs.drag_flip_preview = false;
                     if drag.cancelled() {
                         return;
                     }
                     if was_dragging {
-                        let stack_h = rail_stack_height(total_pinned);
-                        let min_y = 18.0;
-                        let max_y = (viewport_h - stack_h - 18.0).max(min_y);
-                        let span = (max_y - min_y).max(1.0);
-                        let ratio = ((live_y - min_y) / span).clamp(0.0, 1.0);
+                        let span_x = (max_x - min_x).max(1.0);
+                        let span_y = (max_y - min_y).max(1.0);
+                        let rx = ((live_x - min_x) / span_x).clamp(0.0, 1.0);
+                        let ry = ((live_y - min_y) / span_y).clamp(0.0, 1.0);
                         if let Some(ref main) = rs.main_handle {
                             main.update(move |st, _| {
-                                st.commit_bubble_drag(ratio, flip);
+                                st.commit_bubble_drag(rx, ry);
                             });
                         }
                     } else if let Some(ref main) = rs.main_handle {
@@ -342,6 +314,19 @@ fn build_bubble_slot(
                 });
             }
         })
+        .child(avatar_el);
+
+    if item.is_expanded {
+        collar = collar.shadow(0.0, 10.0, pal.tint(pal.accent, 0.35));
+    }
+
+    // Outer slot keeps badges & the hover `×` button as siblings of `collar` so hovering
+    // or clicking `×` never drops the `.hover_group()` state or triggers `collar`'s drag.
+    let mut bubble_box = el()
+        .size(BUBBLE_SLOT_SIZE, BUBBLE_SLOT_SIZE)
+        .min_w(BUBBLE_SLOT_SIZE)
+        .min_h(BUBBLE_SLOT_SIZE)
+        .center()
         .child(collar);
 
     // Quadrant 1 (Bottom-Right): Bridge account brand badge
@@ -399,18 +384,18 @@ fn build_bubble_slot(
         );
     }
 
-    // Quadrant 3 (Top-Left): Hover-only `×` unbubble chip
+    // Quadrant 3 (Top-Left): Hover-only `×` unbubble chip (no `.hover_alone()` so it stays
+    // solid and clickable when the cursor moves onto it!).
     bubble_box = bubble_box.child(
         el().key(format!("bb-close-{}", item.room_id))
-            .pin(Some(0.0), Some(0.0), None, None)
-            .size(18.0, 18.0)
+            .pin(Some(-2.0), Some(-2.0), None, None)
+            .size(20.0, 20.0)
             .center()
-            .radius(9.0)
+            .radius(10.0)
             .fill(pal.bg_elevated)
             .hover_fill(pal.red)
             .border(1.0, pal.border_strong)
             .group_opacity(0.0, 1.0)
-            .hover_alone()
             .cursor(Cursor::Pointer)
             .hit()
             .on_press(move |rs: &mut BubbleRailState| {
@@ -421,7 +406,7 @@ fn build_bubble_slot(
                     });
                 }
             })
-            .child(ui_icon(&icons::X, 10.0, pal.fg)),
+            .child(ui_icon(&icons::X, 11.0, pal.fg)),
     );
 
     // Quadrant 4 (Bottom-Center): Animated typing pill (mounted ONLY while actively typing)

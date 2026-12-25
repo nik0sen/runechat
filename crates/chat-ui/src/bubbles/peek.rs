@@ -69,12 +69,11 @@ pub(super) fn build_peek_pill(
         header = header.child(text(&peek.time_label).font(TYPE_BADGE).color(pal.fg_muted));
     }
     header = header.child(
-        el().size(16.0, 16.0)
+        el().size(18.0, 18.0)
             .center()
-            .radius(8.0)
+            .radius(9.0)
             .hover_fill(pal.bg_elevated)
             .group_opacity(0.0, 1.0)
-            .hover_alone()
             .cursor(Cursor::Pointer)
             .hit()
             .on_press(move |rs: &mut BubbleRailState| {
@@ -83,7 +82,7 @@ pub(super) fn build_peek_pill(
                     main.update(move |st, _| st.dismiss_bubble_peek(&rid));
                 }
             })
-            .child(ui_icon(&icons::X, 10.0, pal.fg_muted)),
+            .child(ui_icon(&icons::X, 10.5, pal.fg_muted)),
     );
 
     let body_row = match &peek.kind {

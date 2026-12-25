@@ -5,14 +5,14 @@ use std::time::{Duration, Instant};
 
 use chat_state::{MessageKind, StagedAttachment, strip_bridge_suffix};
 use gomuks_client::EncryptedFileKeys;
-use rune::Tx;
+use rune::{OverlayPlacement, Tx};
 
 use super::types::{
     BUBBLE_PEEK_WAKE, BubbleCardMode, BubblePeekKind, BubblePeekSnapshot, MAX_CARD_MESSAGES,
 };
 use super::{
-    CARD_EDGE_MARGIN, CARD_SURFACE_H, CARD_SURFACE_W, MENU_SURFACE_H, MENU_SURFACE_W,
-    compute_card_outside_area, compute_rail_top_y, rail_stack_height,
+    CARD_SURFACE_H, CARD_SURFACE_W, MENU_SURFACE_H, MENU_SURFACE_W, compute_card_outside_area,
+    compute_rail_pos, rail_stack_height,
 };
 use crate::state::{UiAction, UiState};
 
@@ -314,17 +314,20 @@ impl UiState {
         } else {
             (CARD_SURFACE_W, CARD_SURFACE_H)
         };
-        let rail_top = compute_rail_top_y(
+        let (rail_left, rail_top) = compute_rail_pos(
+            self.bubbles.viewport_w,
             self.bubbles.viewport_h,
+            self.bubbles.settings.effective_x_ratio(),
             self.bubbles.settings.rail_y_ratio,
             self.bubbles.settings.pinned_rooms.len(),
         );
         let stack_h = rail_stack_height(self.bubbles.settings.pinned_rooms.len());
         compute_card_outside_area(
-            self.bubbles.settings.edge,
+            self.bubbles.card_left_x,
+            self.bubbles.card_top_y,
             surf_w,
             surf_h,
-            self.bubbles.card_top_y,
+            rail_left,
             rail_top,
             stack_h,
         )
@@ -349,7 +352,6 @@ impl UiState {
                     }
                 });
                 if !self.bubbles.rail_visible {
-                    rail.set_edge(self.bubbles.settings.edge.to_screen_edge());
                     rail.show();
                     self.bubbles.rail_visible = true;
                 }
@@ -409,10 +411,16 @@ impl UiState {
                     }
                 });
 
+                let rect_placement = Some(OverlayPlacement::Rect {
+                    x: self.bubbles.card_left_x,
+                    y: self.bubbles.card_top_y,
+                    width: surf_w,
+                    height: surf_h,
+                });
+
                 if !self.bubbles.card_visible {
                     card.resize((surf_w, surf_h));
-                    card.place(edge.to_screen_edge(), CARD_EDGE_MARGIN);
-                    card.set_align(rune::Align::Start, self.bubbles.card_top_y);
+                    card.set_placement(rect_placement);
                     if !self.bubbles.pinned_open {
                         card.set_outside(Some(self.current_card_outside_area()));
                         card.request_keys();
@@ -423,8 +431,8 @@ impl UiState {
                     self.bubbles.card_visible = true;
                     self.bubbles.last_card_is_menu = Some(is_menu);
                 } else {
-                    // In-place update (same size): update vertical anchor & rail hole only.
-                    card.set_align(rune::Align::Start, self.bubbles.card_top_y);
+                    // In-place update (same size): update rect position & rail hole only.
+                    card.set_placement(rect_placement);
                     if !self.bubbles.pinned_open {
                         card.set_outside(Some(self.current_card_outside_area()));
                     }

@@ -51,6 +51,7 @@ impl BubbleEdge {
 pub struct BubbleSettings {
     pub pinned_rooms: Vec<String>,
     pub edge: BubbleEdge,
+    pub rail_x_ratio: Option<f32>,
     pub rail_y_ratio: f32,
     pub auto_hide_when_focused: bool,
     pub above_fullscreen: bool,
@@ -62,11 +63,21 @@ impl Default for BubbleSettings {
         Self {
             pinned_rooms: Vec::new(),
             edge: BubbleEdge::Right,
+            rail_x_ratio: None,
             rail_y_ratio: 0.42,
             auto_hide_when_focused: true,
             above_fullscreen: false,
             suppress_os_notifications: true,
         }
+    }
+}
+
+impl BubbleSettings {
+    pub fn effective_x_ratio(&self) -> f32 {
+        self.rail_x_ratio.unwrap_or(match self.edge {
+            BubbleEdge::Right => 1.0,
+            BubbleEdge::Left => 0.0,
+        })
     }
 }
 
@@ -101,6 +112,9 @@ pub(super) fn sanitize_bubble_settings(cfg: &mut BubbleSettings) {
         .retain(|r| !r.is_empty() && seen.insert(r.clone()));
     if cfg.pinned_rooms.len() > MAX_PINNED_BUBBLES {
         cfg.pinned_rooms.truncate(MAX_PINNED_BUBBLES);
+    }
+    if let Some(x) = cfg.rail_x_ratio {
+        cfg.rail_x_ratio = x.is_finite().then(|| x.clamp(0.0, 1.0));
     }
     if !cfg.rail_y_ratio.is_finite() {
         cfg.rail_y_ratio = 0.42;
@@ -180,6 +194,7 @@ pub struct BubbleRailSnapshot {
     pub revision: u64,
     pub theme: ThemeConfig,
     pub edge: BubbleEdge,
+    pub rail_x_ratio: f32,
     pub rail_y_ratio: f32,
     pub items: Vec<BubbleItemSnapshot>,
     pub overflow_items: Vec<BubbleItemSnapshot>,
@@ -193,6 +208,7 @@ impl Default for BubbleRailSnapshot {
             revision: 0,
             theme: ThemeConfig::default(),
             edge: BubbleEdge::Right,
+            rail_x_ratio: 1.0,
             rail_y_ratio: 0.42,
             items: Vec::new(),
             overflow_items: Vec::new(),
@@ -284,12 +300,12 @@ pub enum BubbleCardMode {
 pub struct BubbleRailState {
     pub snap: BubbleRailSnapshot,
     pub main_handle: Option<AppHandle<UiState>>,
+    pub viewport_w: f32,
     pub viewport_h: f32,
-    /// Live drag state inside the full-height `span_edge` rail (0 compositor calls mid-drag).
+    /// Live 2D drag state inside the full-screen click-through overlay (0 compositor calls mid-drag).
     pub dragging: bool,
-    pub drag_start_top_y: f32,
+    pub drag_live_left_x: f32,
     pub drag_live_top_y: f32,
-    pub drag_flip_preview: bool,
 }
 
 impl Default for BubbleRailState {
@@ -297,11 +313,11 @@ impl Default for BubbleRailState {
         Self {
             snap: BubbleRailSnapshot::default(),
             main_handle: None,
+            viewport_w: 1600.0,
             viewport_h: 900.0,
             dragging: false,
-            drag_start_top_y: 0.0,
-            drag_live_top_y: 0.0,
-            drag_flip_preview: false,
+            drag_live_left_x: 1520.0,
+            drag_live_top_y: 300.0,
         }
     }
 }
@@ -350,7 +366,9 @@ pub struct BubbleManager {
     pub overflow_open: bool,
     pub card_focused: bool,
     pub card_scrolled_up: bool,
+    pub viewport_w: f32,
     pub viewport_h: f32,
+    pub card_left_x: f32,
     pub card_top_y: f32,
     pub peeks: Vec<BubblePeek>,
     pub reply_to: Option<(String, String, String)>,
@@ -380,7 +398,9 @@ impl Default for BubbleManager {
             overflow_open: false,
             card_focused: false,
             card_scrolled_up: false,
+            viewport_w: 1600.0,
             viewport_h: 900.0,
+            card_left_x: 1120.0,
             card_top_y: 80.0,
             peeks: Vec::new(),
             reply_to: None,

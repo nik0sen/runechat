@@ -566,8 +566,8 @@ fn bubble_peek_burst_coalescing_and_max_two_cap() {
 #[test]
 fn bubble_overflow_promotion_and_outside_area_rail_hole_geometry() {
     use crate::bubbles::{
-        BubbleEdge, BubbleManager, CARD_SHADOW_BLEED, CARD_SURFACE_H, CARD_SURFACE_W,
-        compute_card_outside_area, compute_rail_top_y, rail_stack_height,
+        BubbleEdge, BubbleManager, CARD_SURFACE_H, CARD_SURFACE_W, compute_card_outside_area,
+        compute_card_rect, compute_rail_pos, rail_stack_height,
     };
 
     let mut mgr = BubbleManager::default();
@@ -576,29 +576,55 @@ fn bubble_overflow_promotion_and_outside_area_rail_hole_geometry() {
     assert!(mgr.promote_if_overflowed("!r6:srv"));
     assert_eq!(mgr.settings.pinned_rooms[0], "!r6:srv");
 
-    let rail_top = compute_rail_top_y(1080.0, 0.5, 7);
     let stack_h = rail_stack_height(7);
-    let area_right = compute_card_outside_area(
-        BubbleEdge::Right,
+
+    // Right-side placement: card opens to the left of the bubble rail, hole extends rightward.
+    let (rx_right, ry_right) = compute_rail_pos(1920.0, 1080.0, 1.0, 0.5, 7);
+    let (cx_right, cy_right, side_right) = compute_card_rect(
+        1920.0,
+        1080.0,
+        rx_right,
+        ry_right + 40.0,
         CARD_SURFACE_W,
         CARD_SURFACE_H,
-        200.0,
-        rail_top,
+    );
+    assert_eq!(side_right, BubbleEdge::Right);
+    assert!(cx_right < rx_right);
+    let area_right = compute_card_outside_area(
+        cx_right,
+        cy_right,
+        CARD_SURFACE_W,
+        CARD_SURFACE_H,
+        rx_right,
+        ry_right,
         stack_h,
     );
     assert_eq!(area_right.holes.len(), 2);
     assert_eq!(area_right.holes[0], [0.0, 0.0, CARD_SURFACE_W, CARD_SURFACE_H]);
-    assert!((area_right.holes[1][0] - (CARD_SURFACE_W - CARD_SHADOW_BLEED)).abs() < 0.01);
+    assert!(area_right.holes[1][0] > 0.0, "right-edge rail hole must sit to the right of card");
 
-    let area_left = compute_card_outside_area(
-        BubbleEdge::Left,
+    // Left-side / free-dragged left-half placement: card opens to the right, hole extends leftward.
+    let (rx_left, ry_left) = compute_rail_pos(1920.0, 1080.0, 0.15, 0.5, 7);
+    let (cx_left, cy_left, side_left) = compute_card_rect(
+        1920.0,
+        1080.0,
+        rx_left,
+        ry_left + 40.0,
         CARD_SURFACE_W,
         CARD_SURFACE_H,
-        200.0,
-        rail_top,
+    );
+    assert_eq!(side_left, BubbleEdge::Left);
+    assert!(cx_left > rx_left);
+    let area_left = compute_card_outside_area(
+        cx_left,
+        cy_left,
+        CARD_SURFACE_W,
+        CARD_SURFACE_H,
+        rx_left,
+        ry_left,
         stack_h,
     );
-    assert!(area_left.holes[1][0] < 0.0, "left-edge rail hole must extend into negative X");
+    assert!(area_left.holes[1][0] < 0.0, "left-side rail hole must extend into negative X");
 }
 
 #[test]

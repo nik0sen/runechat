@@ -80,6 +80,9 @@ pub struct ChatState {
     pub invites: HashMap<String, InvitedRoom>,
     pub space_edges: HashMap<String, Vec<SpaceEdge>>,
     pub top_level_spaces: Vec<String>,
+    pub(crate) bridge_spaces_cache: HashMap<String, (crate::bridge::BridgeKind, BridgeAccount)>,
+    pub(crate) room_bridge_accounts_cache:
+        HashMap<String, (crate::bridge::BridgeKind, BridgeAccount)>,
     pub hidden_spaces: HashSet<String>,
     pub custom_folders: Vec<CustomFolder>,
     pub collapsed_folders: HashSet<String>,
@@ -119,6 +122,8 @@ impl Default for ChatState {
             invites: HashMap::new(),
             space_edges: HashMap::new(),
             top_level_spaces: Vec::new(),
+            bridge_spaces_cache: HashMap::new(),
+            room_bridge_accounts_cache: HashMap::new(),
             hidden_spaces: HashSet::new(),
             custom_folders: Vec::new(),
             collapsed_folders: HashSet::new(),
@@ -155,10 +160,12 @@ impl ChatState {
     }
 
     /// Ensures a room's projected timeline is up-to-date (used by floating PiP chat cards
-    /// without mutating `selected_room_id`).
+    /// and lazy room selection without mutating `selected_room_id`). No-op when clean.
     pub fn ensure_room_projected(&mut self, room_id: &str) {
         let own_uid = self.client_state.user_id.clone();
-        if let Some(room) = self.rooms.get_mut(room_id) {
+        if let Some(room) = self.rooms.get_mut(room_id)
+            && room.projection_dirty
+        {
             room.rebuild_projection(&own_uid);
         }
     }

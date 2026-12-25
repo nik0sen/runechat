@@ -61,11 +61,13 @@ pub struct UiState {
     pub images: Option<ImageCache>,
     pub loaded_images: HashMap<String, Image>,
     pub loaded_image_lru: VecDeque<String>,
+    pub loaded_avatar_lru: VecDeque<String>,
     pub media_disk_paths: HashMap<String, PathBuf>,
     pub staged_thumbs: HashMap<u64, Image>,
     pub pending_media: HashSet<String>,
     pub failed_media: HashSet<String>,
     pub media_ver: u64,
+    pub avatar_media_ver: u64,
 
     // Native GPU-accelerated inline video players (GStreamer DMABuf via `rune::Player`)
     pub video_players: HashMap<String, InlineVideoPlayer>,
@@ -167,11 +169,9 @@ impl UiState {
         let mut login_homeserver = TextEdit::default();
         login_homeserver.replace_text(default_homeserver.to_owned());
         let layout_prefs = load_layout_prefs();
-        let chat = ChatState {
-            drafts: load_drafts(),
-            sidebar_sort: layout_prefs.sidebar_sort,
-            ..Default::default()
-        };
+        let mut chat = ChatState::default();
+        chat.drafts = load_drafts();
+        chat.sidebar_sort = layout_prefs.sidebar_sort;
         let initial_sidebar_width = layout_prefs
             .sidebar_width
             .unwrap_or(SIDEBAR_WIDTH_DEFAULT)
@@ -185,11 +185,13 @@ impl UiState {
             images: None,
             loaded_images: HashMap::new(),
             loaded_image_lru: VecDeque::new(),
+            loaded_avatar_lru: VecDeque::new(),
             media_disk_paths: HashMap::new(),
             staged_thumbs: HashMap::new(),
             pending_media: HashSet::new(),
             failed_media: HashSet::new(),
             media_ver: 1,
+            avatar_media_ver: 1,
             video_players: HashMap::new(),
             video_player_lru: VecDeque::new(),
             loading_videos: HashSet::new(),

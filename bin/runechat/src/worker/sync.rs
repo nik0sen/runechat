@@ -167,8 +167,9 @@ pub(super) async fn run_server_event_bridge(
                         changed = true;
                     }
                     ServerEvent::Typing(t) => {
-                        st.chat.apply_typing(t);
-                        changed = true;
+                        if st.chat.apply_typing(t) {
+                            changed = true;
+                        }
                     }
                     ServerEvent::SendComplete(sc) => {
                         let is_active =

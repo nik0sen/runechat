@@ -91,7 +91,9 @@ pub(super) async fn hydrate_room(client: &GomuksClient, handle: &AppHandle<UiSta
         }
         if let Ok(resp) = pag_res {
             st.chat.apply_paginate(&rid, resp);
-            st.timeline_key_ver = st.timeline_key_ver.wrapping_add(1);
+            if st.chat.selected_room_id.as_deref() == Some(rid.as_str()) {
+                st.timeline_key_ver = st.timeline_key_ver.wrapping_add(1);
+            }
             updated = true;
         }
         let mut pending = None;

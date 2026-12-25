@@ -87,6 +87,7 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
         room_id.as_str(),
         s.chat.state_revision,
         s.theme_ver,
+        s.bubbles.revision,
         s.sidebar_collapsed,
         s.right_drawer == RightDrawerTab::RoomInfo,
         s.right_drawer == RightDrawerTab::Search,
@@ -110,22 +111,11 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
     });
 
     let show_state = s.chat.show_state_events;
-    let visible_indices: Option<Rc<Vec<usize>>> = if show_state {
-        None
+    let msg_count = if show_state {
+        room.projected.len()
     } else {
-        Some(Rc::new(
-            room.projected
-                .iter()
-                .enumerate()
-                .filter_map(|(idx, m)| {
-                    (!matches!(m.kind, MessageKind::StateSummary)).then_some(idx)
-                })
-                .collect(),
-        ))
+        room.non_state_indices.len()
     };
-    let msg_count = visible_indices
-        .as_ref()
-        .map_or(room.projected.len(), |v| v.len());
     let theme_ver = s.theme_ver;
     let compact = s.chat.compact_mode;
     let narrow_chat = win_w > 0.0 && win_w < 920.0;
@@ -140,8 +130,6 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
     let pal_copy = *pal;
     let kit_rc = Rc::clone(kit);
     let room_id_for_rows = room_id.clone();
-    let vis_for_key = visible_indices.clone();
-    let vis_for_render = visible_indices;
 
     let rows_container = col()
         .key("chat-rows")
@@ -153,14 +141,17 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
             msg_count,
             if compact { 44.0 } else { 66.0 },
             move |st: &UiState, i| {
-                let real_i = vis_for_key
-                    .as_ref()
-                    .and_then(|v| v.get(i).copied())
-                    .unwrap_or(i);
                 st.chat
                     .rooms
                     .get(&room_id_for_rows)
-                    .and_then(|r| r.projected.get(real_i))
+                    .and_then(|r| {
+                        let real_i = if show_state {
+                            i
+                        } else {
+                            *r.non_state_indices.get(i)?
+                        };
+                        r.projected.get(real_i)
+                    })
                     .map(|m| m.event_id.as_str().into())
                     .unwrap_or_else(|| format!("row-{i}").into())
             },
@@ -170,10 +161,13 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
                     let Some(r) = st.chat.rooms.get(&rid_render) else {
                         return el().h(1.0);
                     };
-                    let real_i = vis_for_render
-                        .as_ref()
-                        .and_then(|v| v.get(i).copied())
-                        .unwrap_or(i);
+                    let Some(real_i) = (if show_state {
+                        Some(i)
+                    } else {
+                        r.non_state_indices.get(i).copied()
+                    }) else {
+                        return el().h(1.0);
+                    };
                     let Some(msg) = r.projected.get(real_i) else {
                         return el().h(1.0);
                     };

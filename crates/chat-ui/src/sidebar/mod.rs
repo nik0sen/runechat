@@ -302,6 +302,7 @@ pub fn build_room_sidebar(s: &UiState, pal: &Palette, kit: &Kit) -> El {
                     let is_sel = selected_id.as_deref() == Some(row_data.room_id.as_str());
                     let av_loaded = st.is_media_loaded(row_data.avatar_mxc.as_deref(), true);
                     let av_ready = st.is_media_ready(row_data.avatar_mxc.as_deref(), true);
+                    let is_bubbled = st.is_room_bubbled(&row_data.room_id);
                     let flags: u16 = u16::from(is_sel)
                         | (u16::from(row_data.marked_unread) << 1)
                         | (u16::from(row_data.is_favourite) << 2)
@@ -312,7 +313,8 @@ pub fn build_room_sidebar(s: &UiState, pal: &Palette, kit: &Kit) -> El {
                         | (u16::from(av_ready) << 7)
                         | (u16::from(is_grouped) << 8)
                         | (u16::from(row_data.has_draft) << 9)
-                        | (u16::from(compact_sidebar) << 10);
+                        | (u16::from(compact_sidebar) << 10)
+                        | (u16::from(is_bubbled) << 11);
                     let text_hash = quick_hash(&(
                         &row_data.name,
                         &row_data.preview,
@@ -341,7 +343,8 @@ pub fn build_room_sidebar(s: &UiState, pal: &Palette, kit: &Kit) -> El {
             s.chat.state_revision,
             is_grouped,
             s.theme_ver,
-            s.media_ver,
+            s.avatar_media_ver,
+            s.bubbles.revision,
             compact_sidebar,
             selected_id_ver,
             snap.minute_bucket,

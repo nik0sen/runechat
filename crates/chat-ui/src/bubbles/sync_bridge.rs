@@ -86,12 +86,14 @@ impl UiState {
                 continue;
             }
 
+            if self.chat.rooms.get(rid).is_none_or(|r| r.is_muted) {
+                continue;
+            }
+            // Background rooms are projected lazily -> ensure projection before peeking.
+            self.chat.ensure_room_projected(rid);
             let Some(room) = self.chat.rooms.get(rid) else {
                 continue;
             };
-            if room.is_muted {
-                continue;
-            }
 
             // Find the newest non-own, non-redacted timeline message/reaction.
             let Some(last_msg) = room.projected.iter().rev().find(|m| {

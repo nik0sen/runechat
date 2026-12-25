@@ -249,7 +249,7 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
             },
             true,
         ),
-        s.media_ver,
+        s.avatar_media_ver,
     );
     let spaces_rail = memo("spaces-rail", rail_ver, || {
         sidebar::build_spaces_rail(s, &pal)
@@ -285,7 +285,8 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
             s.theme_ver,
             s.right_drawer == RightDrawerTab::Search,
             &s.sidebar_filter_edit,
-            s.media_ver,
+            s.avatar_media_ver,
+            s.bubbles.revision,
             is_compact_sidebar,
         );
         let room_sidebar = memo("room-sidebar", sidebar_ver, || {

@@ -66,11 +66,15 @@ impl ChatState {
             r.is_muted = self.muted_rooms.contains(rid);
         }
 
+        self.recompute_bridge_space_caches();
+
         // Auto-select most recent room on first load if nothing selected
         if self.selected_room_id.is_none()
             && let Some(first) = self.visible_sidebar_rooms().first()
         {
-            self.selected_room_id = Some(first.room_id.clone());
+            let first_id = first.room_id.clone();
+            self.selected_room_id = Some(first_id.clone());
+            self.ensure_room_projected(&first_id);
         }
 
         self.bump();
@@ -101,6 +105,9 @@ impl ChatState {
         let dismiss_notifs = sroom.dismiss_notifications;
         if let Some(meta) = sroom.meta {
             let prev_dm = meta.dm_partner().and_then(BridgeKind::from_mxid_heuristic);
+            if room.meta.preview_event_rowid != meta.preview_event_rowid {
+                room.cached_preview_reaction = None;
+            }
             room.meta = meta;
             if room.bridge.is_none() {
                 room.bridge = prev_dm;
@@ -110,6 +117,7 @@ impl ChatState {
         if sroom.reset {
             room.timeline_order.clear();
             room.timeline_rowids.clear();
+            room.projection_dirty = true;
         }
 
         for (ev_type, by_sk) in sroom.state {
@@ -177,9 +185,10 @@ impl ChatState {
             room.upsert_receipts(ev_id, recs);
         }
 
-        if timeline_changed || is_selected {
+        if is_selected && room.projection_dirty {
             room.rebuild_projection(own_uid);
         }
+        room.refresh_preview_reaction(own_uid);
 
         // Reconcile unread state robustly across delta syncs, own receipts, and in-flight races:
         let new_latest = room.latest_event_id().map(str::to_owned);
@@ -310,27 +319,37 @@ impl ChatState {
             room.loading_history = false;
             room.initial_paginated = true;
             room.rebuild_projection(&own_uid);
+            room.refresh_preview_reaction(&own_uid);
         }
         self.bump();
     }
 
     pub fn apply_room_state(&mut self, room_id: &str, events: Vec<MatrixEvent>) {
         let own_uid = self.client_state.user_id.clone();
+        let mut bridge_changed = false;
         if let Some(room) = self.rooms.get_mut(room_id) {
+            let prev_bridge = room.bridge.clone();
             for ev in events {
                 room.upsert_event(ev);
             }
+            bridge_changed = room.bridge != prev_bridge;
             room.state_loaded = true;
             room.rebuild_projection(&own_uid);
+            room.refresh_preview_reaction(&own_uid);
+        }
+        if bridge_changed {
+            self.recompute_bridge_space_caches();
         }
         self.bump();
     }
 
     pub fn apply_events_decrypted(&mut self, dec: EventsDecrypted) {
         let own_uid = self.client_state.user_id.clone();
+        let is_selected = self.selected_room_id.as_deref() == Some(dec.room_id.as_str());
         if let Some(room) = self.rooms.get_mut(&dec.room_id) {
             if dec.preview_event_rowid > 0 {
                 room.meta.preview_event_rowid = dec.preview_event_rowid;
+                room.cached_preview_reaction = None;
             }
             if dec.sorting_timestamp > 0 {
                 room.meta.sorting_timestamp = dec.sorting_timestamp;
@@ -338,21 +357,30 @@ impl ChatState {
             for ev in dec.events {
                 room.upsert_event(ev);
             }
-            room.rebuild_projection(&own_uid);
+            if is_selected {
+                room.rebuild_projection(&own_uid);
+            }
+            room.refresh_preview_reaction(&own_uid);
         }
         self.bump();
     }
 
-    pub fn apply_typing(&mut self, typing: TypingData) {
+    pub fn apply_typing(&mut self, typing: TypingData) -> bool {
         let own_uid = self.client_state.user_id.as_str();
         if let Some(room) = self.rooms.get_mut(&typing.room_id) {
-            room.typing_users = typing
+            let next: Vec<String> = typing
                 .user_ids
                 .into_iter()
                 .filter(|u| u != own_uid)
                 .collect();
+            if room.typing_users == next {
+                return false;
+            }
+            room.typing_users = next;
+            self.bump();
+            return true;
         }
-        self.bump();
+        false
     }
 
     pub fn apply_local_echo(&mut self, ev: MatrixEvent) {

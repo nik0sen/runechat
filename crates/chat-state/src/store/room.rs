@@ -44,9 +44,18 @@ pub struct RoomState {
     /// O(1) membership index for `timeline_order` event_rowids.
     pub timeline_rowids: HashSet<i64>,
     pub projected: Vec<TimelineMessage>,
+    /// Precomputed indices into `projected` excluding `MessageKind::StateSummary`.
+    pub non_state_indices: Vec<usize>,
+    /// True when room events/timeline/receipts/pins/divider mutated since last `rebuild_projection`.
+    pub projection_dirty: bool,
     pub timeline_revision: u64,
     pub typing_users: Vec<String>,
     pub receipts: HashMap<String, Vec<Receipt>>,
+    /// O(1) index mapping `(user_id, receipt_type, thread_id)` -> `event_id` currently holding it.
+    pub(crate) receipt_slot_index: HashMap<(String, String, String), String>,
+    /// Cached sidebar reaction preview (invalidated on event/preview mutations).
+    pub(crate) cached_preview_reaction: Option<Option<PreviewReaction>>,
+    pub(crate) cached_preview_own_uid: String,
     pub has_more_history: bool,
     pub loading_history: bool,
     pub state_loaded: bool,
@@ -501,29 +510,48 @@ impl RoomState {
         if ev.rowid != 0 {
             self.events_by_rowid.insert(ev.rowid, ev);
         }
+        self.projection_dirty = true;
+        self.cached_preview_reaction = None;
     }
 
     pub fn upsert_receipts(&mut self, ev_id: String, recs: Vec<Receipt>) {
+        if recs.is_empty() {
+            return;
+        }
+        let mut mutated = false;
         for r in recs {
+            let slot_key = (
+                r.user_id.clone(),
+                r.receipt_type.clone(),
+                r.thread_id.clone(),
+            );
+            // O(1) lookup of previous event holding this user's receipt slot
             let mut is_older = false;
-            for (other_ev, other_list) in &mut self.receipts {
-                if other_ev == &ev_id {
-                    continue;
+            if let Some(prev_ev_id) = self.receipt_slot_index.get(&slot_key).cloned()
+                && prev_ev_id != ev_id
+            {
+                let mut remove_prev_bucket = false;
+                if let Some(other_list) = self.receipts.get_mut(&prev_ev_id) {
+                    other_list.retain(|existing| {
+                        let same_slot = existing.user_id == r.user_id
+                            && existing.receipt_type == r.receipt_type
+                            && existing.thread_id == r.thread_id;
+                        if !same_slot {
+                            return true;
+                        }
+                        if r.timestamp >= existing.timestamp {
+                            mutated = true;
+                            false
+                        } else {
+                            is_older = true;
+                            true
+                        }
+                    });
+                    remove_prev_bucket = other_list.is_empty();
                 }
-                other_list.retain(|existing| {
-                    let same_slot = existing.user_id == r.user_id
-                        && existing.receipt_type == r.receipt_type
-                        && existing.thread_id == r.thread_id;
-                    if !same_slot {
-                        return true;
-                    }
-                    if r.timestamp >= existing.timestamp {
-                        false
-                    } else {
-                        is_older = true;
-                        true
-                    }
-                });
+                if remove_prev_bucket {
+                    self.receipts.remove(&prev_ev_id);
+                }
             }
             if is_older {
                 continue;
@@ -536,12 +564,17 @@ impl RoomState {
             }) {
                 if r.timestamp >= existing.timestamp {
                     *existing = r;
+                    mutated = true;
                 }
             } else {
                 bucket.push(r);
+                mutated = true;
             }
+            self.receipt_slot_index.insert(slot_key, ev_id.clone());
         }
-        self.receipts.retain(|_, list| !list.is_empty());
+        if mutated {
+            self.projection_dirty = true;
+        }
     }
 
     pub fn insert_timeline_entry(&mut self, timeline_rowid: i64, event_rowid: i64) {
@@ -550,8 +583,12 @@ impl RoomState {
         }
         if self.timeline_rowids.insert(event_rowid) {
             self.timeline_order.push((timeline_rowid, event_rowid));
-        } else if let Some(pos) = self.timeline_order.iter().position(|(_, eid)| *eid == event_rowid) {
+            self.projection_dirty = true;
+        } else if let Some(pos) = self.timeline_order.iter().position(|(_, eid)| *eid == event_rowid)
+            && self.timeline_order[pos].0 != timeline_rowid
+        {
             self.timeline_order[pos].0 = timeline_rowid;
+            self.projection_dirty = true;
         }
     }
 
@@ -628,12 +665,31 @@ impl RoomState {
         String::new()
     }
 
+    /// Populates the cached reaction preview so sidebar snapshots read it in O(1).
+    pub fn refresh_preview_reaction(&mut self, own_user_id: &str) {
+        let computed = self.compute_latest_preview_reaction(own_user_id);
+        self.cached_preview_reaction = Some(computed);
+        if self.cached_preview_own_uid != own_user_id {
+            self.cached_preview_own_uid.clear();
+            self.cached_preview_own_uid.push_str(own_user_id);
+        }
+    }
+
     /// Returns the most recent active reaction if a reaction is the latest activity in the room:
     /// 1. Any non-redacted `m.reaction` event at or after the latest message's timestamp
     ///    (including reactions to older messages, surfacing that message's preview snippet).
     /// 2. Otherwise, any active reaction aggregated on the latest preview message itself
     ///    (works immediately on cold startup before room hydration).
     pub fn latest_preview_reaction(&self, own_user_id: &str) -> Option<PreviewReaction> {
+        if let Some(ref cached) = self.cached_preview_reaction
+            && self.cached_preview_own_uid == own_user_id
+        {
+            return cached.clone();
+        }
+        self.compute_latest_preview_reaction(own_user_id)
+    }
+
+    fn compute_latest_preview_reaction(&self, own_user_id: &str) -> Option<PreviewReaction> {
         let preview_ev = self
             .events_by_rowid
             .get(&self.meta.preview_event_rowid)
@@ -763,8 +819,10 @@ impl RoomState {
         }
         if let Some(fr_ev) = self.account_data.get("m.fully_read")
             && let Some(eid) = fr_ev.content.get("event_id").and_then(Value::as_str)
+            && self.fully_read_event_id.as_deref() != Some(eid)
         {
             self.fully_read_event_id = Some(eid.to_owned());
+            self.projection_dirty = true;
         }
     }
 

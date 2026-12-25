@@ -320,9 +320,11 @@ impl UiState {
         let mut state_changed = false;
         for vp in self.video_players.values_mut() {
             let st = vp.player.state();
+            let mut this_changed = false;
             if st != vp.last_state {
                 vp.last_state = st.clone();
                 state_changed = true;
+                this_changed = true;
             }
             if let Some((nw, nh)) = vp.player.natural_size()
                 && nw > 0
@@ -331,26 +333,30 @@ impl UiState {
             {
                 vp.dims = Some((nw, nh));
                 state_changed = true;
+                this_changed = true;
             }
-            let dur = vp
-                .player
-                .duration()
-                .or_else(|| vp.duration_ms.map(|ms| ms as f64 / 1000.0))
-                .unwrap_or(0.0);
-            let pos = vp.player.time().max(0.0);
-            if dur > 0.0 {
-                let frac = (pos / dur).clamp(0.0, 1.0) as f32;
-                vp.progress_live.set(frac);
-                vp.time_live.set(format!(
-                    "{} / {}",
-                    format_video_secs(pos),
-                    format_video_secs(dur)
-                ));
-            } else if pos > 0.0 {
-                vp.time_live.set(format_video_secs(pos));
-            }
-            if vp.player.is_playing() || st == PlayerState::Loading {
+            let is_live = vp.player.is_playing() || st == PlayerState::Loading;
+            if is_live {
                 any_active = true;
+            }
+            if is_live || this_changed {
+                let dur = vp
+                    .player
+                    .duration()
+                    .or_else(|| vp.duration_ms.map(|ms| ms as f64 / 1000.0))
+                    .unwrap_or(0.0);
+                let pos = vp.player.time().max(0.0);
+                if dur > 0.0 {
+                    let frac = (pos / dur).clamp(0.0, 1.0) as f32;
+                    vp.progress_live.set(frac);
+                    vp.time_live.set(format!(
+                        "{} / {}",
+                        format_video_secs(pos),
+                        format_video_secs(dur)
+                    ));
+                } else if pos > 0.0 {
+                    vp.time_live.set(format_video_secs(pos));
+                }
             }
         }
         if state_changed {

@@ -180,7 +180,13 @@ impl RoomState {
             out.push(msg);
         }
 
+        self.non_state_indices = out
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, m)| (!matches!(m.kind, MessageKind::StateSummary)).then_some(idx))
+            .collect();
         self.projected = out;
+        self.projection_dirty = false;
         self.timeline_revision = self.timeline_revision.wrapping_add(1);
     }
 

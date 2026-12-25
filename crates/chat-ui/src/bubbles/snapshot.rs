@@ -97,11 +97,11 @@ impl UiState {
     }
 
     pub(crate) fn build_bubble_rail_snapshot(&self) -> BubbleRailSnapshot {
-        let bridge_accounts = self.chat.room_bridge_accounts();
+        let bridge_accounts = self.chat.room_bridge_accounts_ref();
         let mut items = Vec::new();
         let mut overflow_items = Vec::new();
         for (i, rid) in self.bubbles.settings.pinned_rooms.iter().enumerate() {
-            let item = self.build_bubble_item(rid, &bridge_accounts);
+            let item = self.build_bubble_item(rid, bridge_accounts);
             if i < MAX_VISIBLE_BUBBLES {
                 items.push(item);
             } else {

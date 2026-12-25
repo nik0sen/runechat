@@ -203,9 +203,43 @@ impl ChatState {
         obj
     }
 
+    /// Refreshes cached bridge space & per-room bridge account maps after sync/state updates.
+    pub(crate) fn recompute_bridge_space_caches(&mut self) {
+        let bridge_spaces = self.compute_bridge_spaces();
+        let mut room_accounts = HashMap::new();
+        if !bridge_spaces.is_empty() {
+            let mut ordered: Vec<(&String, &(BridgeKind, BridgeAccount))> =
+                bridge_spaces.iter().collect();
+            ordered.sort_by(|a, b| {
+                a.1.1
+                    .account_index
+                    .cmp(&b.1.1.account_index)
+                    .then_with(|| a.0.cmp(b.0))
+            });
+            for (sid, info) in ordered {
+                if let Some(edges) = self.space_edges.get(sid) {
+                    for edge in edges {
+                        room_accounts
+                            .entry(edge.child_id.clone())
+                            .or_insert_with(|| info.clone());
+                    }
+                }
+            }
+        }
+        self.bridge_spaces_cache = bridge_spaces;
+        self.room_bridge_accounts_cache = room_accounts;
+    }
+
     /// Detects personal bridge filtering spaces (e.g. multiple WhatsApp accounts like `Personal` and `Work`)
     /// by checking spaces whose non-space children predominantly belong to a single `BridgeKind`.
     pub fn detect_bridge_spaces(&self) -> HashMap<String, (BridgeKind, BridgeAccount)> {
+        if !self.bridge_spaces_cache.is_empty() || self.space_edges.is_empty() {
+            return self.bridge_spaces_cache.clone();
+        }
+        self.compute_bridge_spaces()
+    }
+
+    fn compute_bridge_spaces(&self) -> HashMap<String, (BridgeKind, BridgeAccount)> {
         let mut candidates_by_bridge: HashMap<BridgeKind, Vec<(String, String)>> = HashMap::new();
         for (space_id, edges) in &self.space_edges {
             let Some(space_room) = self.rooms.get(space_id) else {
@@ -267,14 +301,21 @@ impl ChatState {
         out
     }
 
+    /// Borrowed O(1) view of cached per-room bridge accounts.
+    pub fn room_bridge_accounts_ref(&self) -> &HashMap<String, (BridgeKind, BridgeAccount)> {
+        &self.room_bridge_accounts_cache
+    }
+
     /// Maps each child `room_id` to its detected `(BridgeKind, BridgeAccount)` when it belongs
     /// to a bridge personal filtering space.
     pub fn room_bridge_accounts(&self) -> HashMap<String, (BridgeKind, BridgeAccount)> {
-        let bridge_spaces = self.detect_bridge_spaces();
+        if !self.room_bridge_accounts_cache.is_empty() || self.space_edges.is_empty() {
+            return self.room_bridge_accounts_cache.clone();
+        }
+        let bridge_spaces = self.compute_bridge_spaces();
         if bridge_spaces.is_empty() {
             return HashMap::new();
         }
-        // Sort space iteration deterministically so a room in multiple spaces picks stably
         let mut ordered: Vec<(&String, &(BridgeKind, BridgeAccount))> =
             bridge_spaces.iter().collect();
         ordered.sort_by(|a, b| {
@@ -296,30 +337,35 @@ impl ChatState {
     }
 
     pub fn bridge_account_for_room(&self, room_id: &str) -> Option<(BridgeKind, BridgeAccount)> {
-        let bridge_spaces = self.detect_bridge_spaces();
-        if bridge_spaces.is_empty() {
-            return None;
+        if !self.room_bridge_accounts_cache.is_empty() || self.space_edges.is_empty() {
+            return self.room_bridge_accounts_cache.get(room_id).cloned();
         }
-        let mut best: Option<(BridgeKind, BridgeAccount)> = None;
-        for (sid, info) in bridge_spaces {
-            if self
-                .space_edges
-                .get(&sid)
-                .is_some_and(|edges| edges.iter().any(|e| e.child_id == room_id))
-            {
-                let replace = best
-                    .as_ref()
-                    .is_none_or(|cur| info.1.account_index < cur.1.account_index);
-                if replace {
-                    best = Some(info);
-                }
-            }
-        }
-        best
+        self.room_bridge_accounts().remove(room_id)
+    }
+
+    /// Resolves `(effective_bridge, matching_bridge_account)` for a room in O(1),
+    /// combining the room's own detected bridge with any bridge filtering space it belongs to.
+    pub fn effective_bridge_for_room(
+        &self,
+        room_id: &str,
+    ) -> (Option<BridgeKind>, Option<BridgeAccount>) {
+        let Some(room) = self.rooms.get(room_id) else {
+            return (None, None);
+        };
+        let space_bridge = self.room_bridge_accounts_cache.get(room_id);
+        let effective = room
+            .bridge
+            .as_ref()
+            .or_else(|| space_bridge.map(|(b, _)| b))
+            .cloned();
+        let account = space_bridge
+            .filter(|(b, _)| effective.as_ref() == Some(b))
+            .map(|(_, a)| a.clone());
+        (effective, account)
     }
 
     pub fn all_spaces(&self) -> Vec<SidebarSpaceRow> {
-        let bridge_spaces = self.detect_bridge_spaces();
+        let bridge_spaces = &self.bridge_spaces_cache;
         let mut ids: Vec<String> = self.top_level_spaces.clone();
         for (rid, r) in &self.rooms {
             if r.meta.is_space() && !ids.contains(rid) {

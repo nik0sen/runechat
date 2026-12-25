@@ -10,6 +10,24 @@ use rune::ImageLimits;
 
 use super::{ActiveModal, RightDrawerTab, RoomInfoSection, UiAction, UiState};
 
+/// Executes `f` with the formatted media cache key (`a:<mxc>` or `m:<mxc>`) using a
+/// stack buffer for normal-length MXC URLs (zero heap allocation on hot render lookups).
+fn with_media_key<R>(mxc: &str, avatar_thumb: bool, f: impl FnOnce(&str) -> R) -> R {
+    let prefix = if avatar_thumb { b"a:" } else { b"m:" };
+    let total = 2 + mxc.len();
+    if total <= 192 {
+        let mut buf = [0u8; 192];
+        buf[0..2].copy_from_slice(prefix);
+        buf[2..total].copy_from_slice(mxc.as_bytes());
+        // SAFETY-FREE: `prefix` is ASCII and `mxc` is valid UTF-8, so `buf[..total]` is valid UTF-8.
+        if let Ok(key) = std::str::from_utf8(&buf[..total]) {
+            return f(key);
+        }
+    }
+    let owned = UiState::media_cache_key(mxc, avatar_thumb);
+    f(&owned)
+}
+
 impl UiState {
     pub fn media_cache_key(mxc: &str, avatar_thumb: bool) -> String {
         if avatar_thumb {
@@ -24,8 +42,7 @@ impl UiState {
         let Some(m) = mxc else {
             return false;
         };
-        let key = Self::media_cache_key(m, avatar_thumb);
-        self.loaded_images.contains_key(&key)
+        with_media_key(m, avatar_thumb, |k| self.loaded_images.contains_key(k))
     }
 
     /// Returns whether a cached image has finished background decoding and has ready GPU pixels.
@@ -33,10 +50,9 @@ impl UiState {
         let Some(m) = mxc else {
             return false;
         };
-        let key = Self::media_cache_key(m, avatar_thumb);
-        self.loaded_images
-            .get(&key)
-            .is_some_and(|im| im.size().is_some())
+        with_media_key(m, avatar_thumb, |k| {
+            self.loaded_images.get(k).is_some_and(|im| im.size().is_some())
+        })
     }
 
     /// Returns whether a cached image failed decoding or downloading.
@@ -44,13 +60,13 @@ impl UiState {
         let Some(m) = mxc else {
             return false;
         };
-        let key = Self::media_cache_key(m, avatar_thumb);
-        if self.failed_media.contains(&key) {
-            return true;
-        }
-        self.loaded_images
-            .get(&key)
-            .is_some_and(|im| im.error().is_some())
+        with_media_key(m, avatar_thumb, |k| {
+            self.failed_media.contains(k)
+                || self
+                    .loaded_images
+                    .get(k)
+                    .is_some_and(|im| im.error().is_some())
+        })
     }
 
     pub fn ensure_media_requested(
@@ -124,7 +140,12 @@ impl UiState {
         };
         img.warm();
         self.loaded_images.insert(cache_key.clone(), img);
-        self.loaded_image_lru.push_back(cache_key.clone());
+        if avatar_thumb {
+            self.loaded_avatar_lru.push_back(cache_key.clone());
+            self.avatar_media_ver = self.avatar_media_ver.wrapping_add(1);
+        } else {
+            self.loaded_image_lru.push_back(cache_key.clone());
+        }
         self.enforce_image_cache_cap();
         self.media_ver = self.media_ver.wrapping_add(1);
         if self.bubbles.rail_visible && self.is_media_relevant_to_bubbles(&cache_key) {
@@ -132,13 +153,16 @@ impl UiState {
         }
     }
 
-    /// Keeps decoded image handles bounded so long sessions never accumulate multi-GB RAM.
+    /// Keeps decoded avatar and full-res media handles separately bounded so large inline
+    /// media never evicts sidebar/bubble avatars and long sessions stay lean.
     fn enforce_image_cache_cap(&mut self) {
-        const MAX_LOADED_IMAGES: usize = 340;
+        const MAX_MEDIA_IMAGES: usize = 160;
+        const MAX_AVATAR_IMAGES: usize = 512;
+
         let lightbox_key = self.lightbox.as_ref().map(|lb| lb.cache_key.clone());
         let mut scanned = 0usize;
         let max_scan = self.loaded_image_lru.len();
-        while self.loaded_images.len() > MAX_LOADED_IMAGES && scanned < max_scan {
+        while self.loaded_image_lru.len() > MAX_MEDIA_IMAGES && scanned < max_scan {
             scanned += 1;
             let Some(oldest) = self.loaded_image_lru.pop_front() else {
                 break;
@@ -147,6 +171,36 @@ impl UiState {
                 self.loaded_image_lru.push_back(oldest);
                 continue;
             }
+            self.media_disk_paths.remove(&oldest);
+            if let Some(img) = self.loaded_images.remove(&oldest)
+                && let Some(cache) = self.images.as_ref()
+            {
+                cache.evict(img.id());
+            }
+        }
+
+        let mut av_scanned = 0usize;
+        let av_max = self.loaded_avatar_lru.len();
+        while self.loaded_avatar_lru.len() > MAX_AVATAR_IMAGES && av_scanned < av_max {
+            av_scanned += 1;
+            let Some(oldest) = self.loaded_avatar_lru.pop_front() else {
+                break;
+            };
+            // Keep pinned floating-bubble avatars resident
+            let is_bubble_av = oldest.strip_prefix("a:").is_some_and(|mxc| {
+                self.bubbles.settings.pinned_rooms.iter().any(|rid| {
+                    self.chat
+                        .rooms
+                        .get(rid)
+                        .and_then(|r| r.meta.avatar.as_deref())
+                        == Some(mxc)
+                })
+            });
+            if is_bubble_av {
+                self.loaded_avatar_lru.push_back(oldest);
+                continue;
+            }
+            self.media_disk_paths.remove(&oldest);
             if let Some(img) = self.loaded_images.remove(&oldest)
                 && let Some(cache) = self.images.as_ref()
             {
@@ -211,6 +265,7 @@ impl UiState {
                 .cloned()
                 .collect();
             for k in to_drop {
+                self.media_disk_paths.remove(&k);
                 if let Some(img) = self.loaded_images.remove(&k)
                     && let Some(cache) = self.images.as_ref()
                 {
@@ -218,6 +273,8 @@ impl UiState {
                 }
             }
             self.loaded_image_lru
+                .retain(|k| self.loaded_images.contains_key(k));
+            self.loaded_avatar_lru
                 .retain(|k| self.loaded_images.contains_key(k));
         }
         false
@@ -257,27 +314,25 @@ impl UiState {
             return;
         };
         let show_state = self.chat.show_state_events;
-        let visible_indices: Vec<usize> = room
-            .projected
-            .iter()
-            .enumerate()
-            .filter_map(|(i, m)| {
-                if !show_state && matches!(m.kind, chat_state::MessageKind::StateSummary) {
-                    None
-                } else {
-                    Some(i)
-                }
-            })
-            .collect();
-        if visible_indices.is_empty() {
+        let total = if show_state {
+            room.projected.len()
+        } else {
+            room.non_state_indices.len()
+        };
+        if total == 0 {
             return;
         }
         let start = range.start.saturating_sub(12);
-        let end = (range.end + 12).min(visible_indices.len());
+        let end = (range.end + 12).min(total);
         let rid = room.meta.room_id.clone();
         let mut to_fetch: Vec<(String, bool, bool, Option<EncryptedFileKeys>)> = Vec::new();
         let mut missing_replies: Vec<(String, String)> = Vec::new();
-        for &idx in &visible_indices[start..end] {
+        for pos in start..end {
+            let idx = if show_state {
+                pos
+            } else {
+                room.non_state_indices[pos]
+            };
             let msg = &room.projected[idx];
             if let Some(av) = &msg.sender_avatar {
                 to_fetch.push((av.clone(), false, true, None));
@@ -332,6 +387,9 @@ impl UiState {
         self.pending_media.remove(cache_key);
         self.failed_media.insert(cache_key.to_owned());
         self.media_ver = self.media_ver.wrapping_add(1);
+        if cache_key.starts_with("a:") {
+            self.avatar_media_ver = self.avatar_media_ver.wrapping_add(1);
+        }
     }
 
     /// Collects visible avatars, inline images, video thumbnails, and missing reply targets.

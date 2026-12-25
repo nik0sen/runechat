@@ -74,6 +74,9 @@ impl UiState {
     }
 
     fn extract_mentions(&self, room_id: &str, text: &str) -> Option<Mentions> {
+        if !text.contains('@') {
+            return None;
+        }
         let mut user_ids: Vec<String> = Vec::new();
         let room_ping = text.contains("@room");
         if let Some(room) = self.chat.rooms.get(room_id) {

@@ -88,7 +88,10 @@ pub(super) async fn handle_action(
             hydrate_room(&client, &handle, &room_id).await;
         }
         UiAction::SaveBubbleSettings { settings } => {
-            chat_ui::save_bubble_settings_sync(&settings);
+            let _ = tokio::task::spawn_blocking(move || {
+                chat_ui::save_bubble_settings_sync(&settings);
+            })
+            .await;
         }
         UiAction::LoadOlder {
             room_id,
@@ -97,7 +100,9 @@ pub(super) async fn handle_action(
             Ok(resp) => {
                 handle.update(move |st, _| {
                     st.chat.apply_paginate(&room_id, resp);
-                    st.timeline_key_ver = st.timeline_key_ver.wrapping_add(1);
+                    if st.chat.selected_room_id.as_deref() == Some(room_id.as_str()) {
+                        st.timeline_key_ver = st.timeline_key_ver.wrapping_add(1);
+                    }
                     st.queue_visible_media();
                     if st.bubbles.expanded_room_id.as_deref() == Some(room_id.as_str()) {
                         st.chat.ensure_room_projected(&room_id);
@@ -304,6 +309,22 @@ async fn update_room_tags_payload(
     rx.await.unwrap_or_else(|_| json!({ "tags": {} }))
 }
 
+#[cfg(target_os = "linux")]
+static HYPR_LUA_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+#[cfg(target_os = "linux")]
+const HYPRCTL_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(800);
+
+#[cfg(target_os = "linux")]
+async fn hyprctl_output(args: &[&str]) -> Option<std::process::Output> {
+    let mut cmd = tokio::process::Command::new("hyprctl");
+    cmd.args(args);
+    tokio::time::timeout(HYPRCTL_TIMEOUT, cmd.output())
+        .await
+        .ok()?
+        .ok()
+}
+
 /// Raises & focuses this process's main window on compositors whose `xdg_activation_v1`
 /// policy ignores activation requests (e.g. Hyprland with `misc:focus_on_activate = false`
 /// or when the window lives in a `special:*` scratchpad workspace).
@@ -314,11 +335,7 @@ async fn focus_main_window_compositor() {
             return;
         }
         let pid = std::process::id();
-        let Ok(out) = tokio::process::Command::new("hyprctl")
-            .args(["clients", "-j"])
-            .output()
-            .await
-        else {
+        let Some(out) = hyprctl_output(&["clients", "-j"]).await else {
             return;
         };
         if !out.status.success() {
@@ -353,11 +370,8 @@ async fn focus_main_window_compositor() {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
         {
-            let already_visible = tokio::process::Command::new("hyprctl")
-                .args(["monitors", "-j"])
-                .output()
+            let already_visible = hyprctl_output(&["monitors", "-j"])
                 .await
-                .ok()
                 .filter(|m| m.status.success())
                 .and_then(|m| serde_json::from_slice::<Vec<Value>>(&m.stdout).ok())
                 .is_some_and(|mons| {
@@ -391,18 +405,20 @@ async fn focus_main_window_compositor() {
 
 #[cfg(target_os = "linux")]
 async fn hypr_dispatch_with_fallback(lua_cmd: &str, legacy_args: &[&str]) {
-    let lua_ok = tokio::process::Command::new("hyprctl")
-        .args(["dispatch", lua_cmd])
-        .output()
-        .await
-        .ok()
-        .is_some_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "ok");
-    if !lua_ok {
-        let mut cmd = tokio::process::Command::new("hyprctl");
-        cmd.arg("dispatch");
-        for a in legacy_args {
-            cmd.arg(a);
+    use std::sync::atomic::Ordering;
+    let mode = HYPR_LUA_MODE.load(Ordering::Relaxed);
+    if mode != 2 {
+        let lua_ok = hyprctl_output(&["dispatch", lua_cmd])
+            .await
+            .is_some_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "ok");
+        if lua_ok {
+            HYPR_LUA_MODE.store(1, Ordering::Relaxed);
+            return;
         }
-        let _ = cmd.output().await;
+        HYPR_LUA_MODE.store(2, Ordering::Relaxed);
     }
+    let mut args = Vec::with_capacity(legacy_args.len() + 1);
+    args.push("dispatch");
+    args.extend_from_slice(legacy_args);
+    let _ = hyprctl_output(&args).await;
 }

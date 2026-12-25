@@ -153,8 +153,10 @@ impl UiState {
                     .insert(prev_id.clone(), prev_staged);
             }
             // Clear the previous room's visit-scoped unread divider snapshot
-            if let Some(prev_room) = self.chat.rooms.get_mut(&prev_id) {
-                prev_room.unread_divider_event_id = None;
+            if let Some(prev_room) = self.chat.rooms.get_mut(&prev_id)
+                && prev_room.unread_divider_event_id.take().is_some()
+            {
+                prev_room.projection_dirty = true;
             }
         }
         if drafts_changed {
@@ -201,7 +203,7 @@ impl UiState {
             } else {
                 None
             };
-            if room.unread_divider_event_id.is_some() {
+            if room.projection_dirty || room.unread_divider_event_id.is_some() {
                 room.rebuild_projection(&own_uid);
             }
             !room.state_loaded || !room.initial_paginated

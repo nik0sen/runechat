@@ -59,7 +59,7 @@ impl ChatState {
         };
         let filter_low = self.sidebar_filter.trim().to_ascii_lowercase();
         let today = chrono::Local::now().date_naive();
-        let bridge_accounts = self.room_bridge_accounts();
+        let bridge_accounts = self.room_bridge_accounts_ref();
 
         let mut rows: Vec<SidebarRoomRow> = self
             .rooms
@@ -358,6 +358,16 @@ impl ChatState {
     }
 }
 
+fn cmp_ascii_ci(a: &str, b: &str) -> std::cmp::Ordering {
+    for (ca, cb) in a.bytes().zip(b.bytes()) {
+        let ord = ca.to_ascii_lowercase().cmp(&cb.to_ascii_lowercase());
+        if ord != std::cmp::Ordering::Equal {
+            return ord;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
 fn compare_sidebar_rows(
     a: &SidebarRoomRow,
     b: &SidebarRoomRow,
@@ -368,23 +378,12 @@ fn compare_sidebar_rows(
             .has_badge_unread()
             .cmp(&a.has_badge_unread())
             .then_with(|| b.sorting_timestamp.cmp(&a.sorting_timestamp))
-            .then_with(|| {
-                a.name
-                    .to_ascii_lowercase()
-                    .cmp(&b.name.to_ascii_lowercase())
-            }),
+            .then_with(|| cmp_ascii_ci(&a.name, &b.name)),
         SidebarSortOrder::RecentActivity => b
             .sorting_timestamp
             .cmp(&a.sorting_timestamp)
-            .then_with(|| {
-                a.name
-                    .to_ascii_lowercase()
-                    .cmp(&b.name.to_ascii_lowercase())
-            }),
-        SidebarSortOrder::Alphabetical => a
-            .name
-            .to_ascii_lowercase()
-            .cmp(&b.name.to_ascii_lowercase())
+            .then_with(|| cmp_ascii_ci(&a.name, &b.name)),
+        SidebarSortOrder::Alphabetical => cmp_ascii_ci(&a.name, &b.name)
             .then_with(|| b.sorting_timestamp.cmp(&a.sorting_timestamp)),
     }
 }

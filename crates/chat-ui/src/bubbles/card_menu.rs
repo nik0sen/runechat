@@ -73,7 +73,7 @@ pub(super) fn build_context_menu(
         )
         .child(el().w_full().h(1.0).my(2.0).fill(pal.border_subtle))
         .child(ctx_row(
-            &icons::ARROW_UP_RIGHT,
+            &icons::MAXIMIZE_2,
             "Open in RuneChat",
             false,
             pal,

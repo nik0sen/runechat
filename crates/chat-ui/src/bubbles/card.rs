@@ -111,32 +111,32 @@ pub(super) fn card_on_focus(s: &mut BubbleCardState, focused: bool, _tx: &mut Tx
     }
 }
 
-/// Requests an XDG activation token from this overlay BEFORE hiding it so Hyprland cleanly
-/// switches workspace & focuses the main RuneChat window on `room_id`.
+/// Requests an XDG activation token from this overlay BEFORE hiding it so Wayland/macOS/Windows
+/// raise RuneChat, and also emits `UiAction::FocusMainWindow` so compositors with
+/// `focus_on_activate = false` or special scratchpad workspaces (e.g. Hyprland) reliably reveal
+/// and focus the main window on `room_id`.
 pub(super) fn jump_to_main_window(s: &BubbleCardState, room_id: String) {
     let Some(main) = s.main_handle.clone() else {
         return;
     };
+    let rid_sel = room_id.clone();
     if let Some(ref card) = s.self_handle {
         let main_act = main.clone();
-        let rid_act = room_id.clone();
         card.activation_token(move |token| {
             if let Some(tok) = token {
                 main_act.activate(tok);
             } else {
                 main_act.open();
             }
-            main_act.update(move |st, tx| {
-                st.select_room(&rid_act, tx);
-            });
         });
     } else {
         main.open();
-        main.update(move |st, tx| {
-            st.select_room(&room_id, tx);
-        });
     }
-    main.update(|st, _| st.collapse_bubble_card());
+    main.update(move |st, tx| {
+        st.collapse_bubble_card();
+        st.select_room(&rid_sel, tx);
+        st.emit(crate::state::UiAction::FocusMainWindow);
+    });
 }
 
 pub(super) fn card_view(s: &BubbleCardState, _cx: &mut Cx<BubbleCardState>) -> El {
@@ -319,7 +319,7 @@ fn build_card_header(chat: &BubbleChatSnapshot, is_right: bool, pal: &Palette) -
                 .child(
                     card_header_btn(
                         "bb-open-main-btn",
-                        &icons::ARROW_UP_RIGHT,
+                        &icons::MAXIMIZE_2,
                         false,
                         false,
                         pal,

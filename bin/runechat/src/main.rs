@@ -120,6 +120,11 @@ fn main() {
             if let Some(room_id) = click.get("room_id").map(str::to_owned) {
                 h_click.update(move |st, tx| {
                     st.select_room(&room_id, tx);
+                    st.emit(UiAction::FocusMainWindow);
+                });
+            } else {
+                h_click.update(|st, _| {
+                    st.emit(UiAction::FocusMainWindow);
                 });
             }
         });

@@ -232,6 +232,9 @@ pub(super) async fn handle_action(
         | UiAction::SetTyping { .. } => {
             send::handle_send_action(action, client, handle).await;
         }
+        UiAction::FocusMainWindow => {
+            focus_main_window_compositor().await;
+        }
         UiAction::RequestMedia { .. }
         | UiAction::SaveMediaToPath { .. }
         | UiAction::OpenMediaExternally { .. }
@@ -299,4 +302,107 @@ async fn update_room_tags_payload(
         changed
     });
     rx.await.unwrap_or_else(|_| json!({ "tags": {} }))
+}
+
+/// Raises & focuses this process's main window on compositors whose `xdg_activation_v1`
+/// policy ignores activation requests (e.g. Hyprland with `misc:focus_on_activate = false`
+/// or when the window lives in a `special:*` scratchpad workspace).
+async fn focus_main_window_compositor() {
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none() {
+            return;
+        }
+        let pid = std::process::id();
+        let Ok(out) = tokio::process::Command::new("hyprctl")
+            .args(["clients", "-j"])
+            .output()
+            .await
+        else {
+            return;
+        };
+        if !out.status.success() {
+            return;
+        }
+        let Ok(clients) = serde_json::from_slice::<Vec<Value>>(&out.stdout) else {
+            return;
+        };
+        let Some(client) = clients
+            .iter()
+            .find(|c| c.get("pid").and_then(Value::as_u64) == Some(u64::from(pid)))
+        else {
+            return;
+        };
+        let addr = client
+            .get("address")
+            .and_then(Value::as_str)
+            .filter(|a| a.starts_with("0x") && a[2..].chars().all(|c| c.is_ascii_hexdigit()))
+            .map(str::to_owned);
+        let ws_name = client
+            .get("workspace")
+            .and_then(|w| w.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+
+        // If our window lives inside a Hyprland `special:<name>` workspace that isn't
+        // currently visible on the focused monitor, reveal that special workspace first.
+        if let Some(special_short) = ws_name.strip_prefix("special:")
+            && !special_short.is_empty()
+            && special_short
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        {
+            let already_visible = tokio::process::Command::new("hyprctl")
+                .args(["monitors", "-j"])
+                .output()
+                .await
+                .ok()
+                .filter(|m| m.status.success())
+                .and_then(|m| serde_json::from_slice::<Vec<Value>>(&m.stdout).ok())
+                .is_some_and(|mons| {
+                    mons.iter().any(|m| {
+                        m.get("focused").and_then(Value::as_bool) == Some(true)
+                            && m.get("specialWorkspace")
+                                .and_then(|sw| sw.get("name"))
+                                .and_then(Value::as_str)
+                                == Some(ws_name.as_str())
+                    })
+                });
+            if !already_visible {
+                hypr_dispatch_with_fallback(
+                    &format!("hl.dsp.workspace.toggle_special(\"{special_short}\")"),
+                    &["togglespecialworkspace", special_short],
+                )
+                .await;
+            }
+        }
+
+        if let Some(addr) = addr {
+            let target = format!("address:{addr}");
+            hypr_dispatch_with_fallback(
+                &format!("hl.dsp.focus({{ window = \"{target}\" }})"),
+                &["focuswindow", &target],
+            )
+            .await;
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn hypr_dispatch_with_fallback(lua_cmd: &str, legacy_args: &[&str]) {
+    let lua_ok = tokio::process::Command::new("hyprctl")
+        .args(["dispatch", lua_cmd])
+        .output()
+        .await
+        .ok()
+        .is_some_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "ok");
+    if !lua_ok {
+        let mut cmd = tokio::process::Command::new("hyprctl");
+        cmd.arg("dispatch");
+        for a in legacy_args {
+            cmd.arg(a);
+        }
+        let _ = cmd.output().await;
+    }
 }

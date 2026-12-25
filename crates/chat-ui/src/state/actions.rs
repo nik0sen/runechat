@@ -270,6 +270,7 @@ pub enum UiAction {
         expand: bool,
     },
     OpenExternalUrl(String),
+    FocusMainWindow,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

@@ -14,7 +14,7 @@ use super::types::{
 };
 use super::{
     CARD_SURFACE_H, CARD_SURFACE_W, MENU_SURFACE_H, MENU_SURFACE_W, compute_card_outside_area,
-    compute_rail_pos, compute_rail_rest_rect, rail_stack_height,
+    compute_rail_pos, rail_stack_height,
 };
 use crate::state::{UiAction, UiState};
 
@@ -502,48 +502,27 @@ impl UiState {
         if let Some(rail) = self.bubbles.rail_handle.clone() {
             if show_rail {
                 let rail_fp = self.compute_rail_fingerprint();
-                let rest_rect = compute_rail_rest_rect(
-                    self.bubbles.viewport_w,
-                    self.bubbles.viewport_h,
-                    self.bubbles.settings.effective_x_ratio(),
-                    self.bubbles.settings.rail_y_ratio,
-                    self.bubbles.settings.pinned_rooms.len(),
-                    !self.bubbles.peeks.is_empty(),
-                    self.bubbles.overflow_open,
-                );
-                let rect_changed = self.bubbles.last_rail_rect != Some(rest_rect);
-                let need_update = !self.bubbles.rail_visible
-                    || rail_fp != self.bubbles.last_rail_fingerprint
-                    || rect_changed;
+                let need_update =
+                    !self.bubbles.rail_visible || rail_fp != self.bubbles.last_rail_fingerprint;
 
                 if need_update {
                     let snap = self.build_bubble_rail_snapshot();
-                    let vw = self.bubbles.viewport_w;
-                    let vh = self.bubbles.viewport_h;
                     rail.update(move |rs, tx| {
+                        let prev_xr = rs.snap.rail_x_ratio;
+                        let prev_yr = rs.snap.rail_y_ratio;
+                        let prev_edge = rs.snap.edge;
                         rs.snap = snap;
-                        rs.viewport_w = vw;
-                        rs.viewport_h = vh;
-                        rs.rest_rect = rest_rect;
-                        if !rs.dragging {
-                            rs.drag_fullscreen = false;
-                        }
-                        if animated {
+                        // Never snap a live drag back to stale main-thread coordinates on
+                        // incoming Matrix sync / typing / peek updates.
+                        if rs.dragging {
+                            rs.snap.rail_x_ratio = prev_xr;
+                            rs.snap.rail_y_ratio = prev_yr;
+                            rs.snap.edge = prev_edge;
+                        } else if animated {
                             tx.animated();
                         }
                     });
                     self.bubbles.last_rail_fingerprint = rail_fp;
-                }
-                if !self.bubbles.drag_active && (rect_changed || !self.bubbles.rail_visible) {
-                    rail.set_placement(Some(OverlayPlacement::Rect {
-                        x: rest_rect[0],
-                        y: rest_rect[1],
-                        width: rest_rect[2],
-                        height: rest_rect[3],
-                    }));
-                    self.bubbles.last_rail_rect = Some(rest_rect);
-                } else if self.bubbles.drag_active {
-                    self.bubbles.last_rail_rect = None;
                 }
                 if !self.bubbles.rail_visible {
                     rail.show();
@@ -552,9 +531,7 @@ impl UiState {
             } else if self.bubbles.rail_visible {
                 rail.hide();
                 self.bubbles.rail_visible = false;
-                self.bubbles.drag_active = false;
                 self.bubbles.last_rail_fingerprint = 0;
-                self.bubbles.last_rail_rect = None;
             }
         }
 

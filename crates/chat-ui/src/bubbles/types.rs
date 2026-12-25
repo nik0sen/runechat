@@ -309,45 +309,28 @@ pub enum BubbleCardMode {
 pub struct BubbleRailState {
     pub snap: BubbleRailSnapshot,
     pub main_handle: Option<AppHandle<UiState>>,
-    pub self_handle: Option<OverlayHandle<BubbleRailState>>,
     pub viewport_w: f32,
     pub viewport_h: f32,
-    pub surface_w: f32,
-    pub surface_h: f32,
-    /// Tight rest-state `[x, y, width, height]` placement rect in monitor logical points.
-    pub rest_rect: [f32; 4],
-    /// True while the overlay has been temporarily expanded to `FullScreen` for 2D dragging.
-    pub drag_fullscreen: bool,
-    /// Live 2D drag state (0 compositor calls mid-drag once expanded to `FullScreen`).
+    /// Live 2D drag state inside the full-clear-area click-through overlay (0 compositor calls mid-drag).
     pub dragging: bool,
     pub drag_start_screen: [f32; 2],
-    pub drag_last_screen: [f32; 2],
     pub drag_grab_offset: [f32; 2],
-    pub drag_origin_shifted: bool,
     pub drag_live_left_x: f32,
     pub drag_live_top_y: f32,
 }
 
 impl Default for BubbleRailState {
     fn default() -> Self {
-        let rest = super::compute_rail_rest_rect(1600.0, 900.0, 1.0, 0.42, 1, false, false);
         Self {
             snap: BubbleRailSnapshot::default(),
             main_handle: None,
-            self_handle: None,
             viewport_w: 1600.0,
             viewport_h: 900.0,
-            surface_w: rest[2],
-            surface_h: rest[3],
-            rest_rect: rest,
-            drag_fullscreen: false,
             dragging: false,
             drag_start_screen: [0.0, 0.0],
-            drag_last_screen: [0.0, 0.0],
             drag_grab_offset: [0.0, 0.0],
-            drag_origin_shifted: false,
-            drag_live_left_x: 1520.0,
-            drag_live_top_y: 300.0,
+            drag_live_left_x: 1530.0,
+            drag_live_top_y: 358.0,
         }
     }
 }
@@ -415,12 +398,8 @@ pub struct BubbleManager {
     pub last_media_ready_hash: u64,
     pub last_rail_fingerprint: u64,
     pub last_card_fingerprint: u64,
-    pub last_rail_rect: Option<[f32; 4]>,
     pub last_card_rect: Option<[f32; 4]>,
     pub last_card_outside: Option<rune::OutsideArea>,
-    /// True while the user is actively dragging the bubble rail in `FullScreen` mode
-    /// (prevents `sync_bubble_overlays` from shrinking placement back to `Rect` mid-drag).
-    pub drag_active: bool,
     pub rail_caps: OverlayCapabilities,
     pub matrix_prefs_applied: bool,
     pub rail_handle: Option<OverlayHandle<BubbleRailState>>,
@@ -455,10 +434,8 @@ impl Default for BubbleManager {
             last_media_ready_hash: 0,
             last_rail_fingerprint: 0,
             last_card_fingerprint: 0,
-            last_rail_rect: None,
             last_card_rect: None,
             last_card_outside: None,
-            drag_active: false,
             rail_caps: OverlayCapabilities::default(),
             matrix_prefs_applied: false,
             rail_handle: None,

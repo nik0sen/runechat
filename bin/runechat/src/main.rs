@@ -103,37 +103,6 @@ fn main() {
         .trim_heap_at_rest(true);
 
     let handle = app.handle();
-    let h_disp = handle.clone();
-    app = app.on_displays(move |_ev, displays| {
-        let Some(disp) = displays
-            .iter()
-            .find(|d| d.primary)
-            .or_else(|| displays.first())
-        else {
-            return;
-        };
-        let scale = if disp.scale.is_finite() && disp.scale > 0.25 {
-            disp.scale as f32
-        } else {
-            1.0
-        };
-        let new_vw = (disp.size.0 as f32 / scale).round();
-        let new_vh = (disp.size.1 as f32 / scale).round();
-        if new_vw >= 200.0 && new_vh >= 200.0 {
-            h_disp.update_if(move |st, _| {
-                if (st.bubbles.viewport_w - new_vw).abs() > 1.5
-                    || (st.bubbles.viewport_h - new_vh).abs() > 1.5
-                {
-                    st.bubbles.viewport_w = new_vw;
-                    st.bubbles.viewport_h = new_vh;
-                    if st.bubbles.rail_visible {
-                        st.sync_bubble_overlays(false);
-                    }
-                }
-                false
-            });
-        }
-    });
     handle.set_color_scheme(if initial_dark {
         ColorScheme::Dark
     } else {
@@ -175,10 +144,6 @@ fn main() {
                 ..Default::default()
             },
         );
-        let rail_self = rail_overlay.clone();
-        rail_overlay.update(move |rs, _| {
-            rs.self_handle = Some(rail_self);
-        });
         let card_overlay = app.overlay(
             build_card_overlay_spec(initial_bubbles.above_fullscreen),
             BubbleCardState {

@@ -797,16 +797,115 @@ fn sanitize_bubble_settings_dedups_truncates_and_clamps_non_finite() {
 }
 
 #[test]
-fn tight_rail_rest_rect_stays_bounded_on_both_sides() {
-    let right = crate::bubbles::compute_rail_rest_rect(1920.0, 1080.0, 1.0, 0.42, 3, false, false);
-    assert!(right[0] >= 0.0 && right[0] + right[2] <= 1920.0);
-    assert!(right[1] >= 0.0 && right[1] + right[3] <= 1080.0);
-    assert!(right[2] < 400.0, "idle rest rect should be narrow, got {}", right[2]);
-    assert!(right[3] < 400.0, "idle rest rect should be compact, got {}", right[3]);
+fn bubble_rail_drag_tracks_cursor_1_to_1_across_screen_flip_and_non_default_viewport() {
+    use crate::bubbles::{
+        BubbleEdge, BubbleItemSnapshot, BubblePeekKind, BubblePeekSnapshot, BubbleRailSnapshot,
+        BubbleRailState, build_rail_overlay_spec,
+    };
 
-    let left_peek = crate::bubbles::compute_rail_rest_rect(1920.0, 1080.0, 0.0, 0.5, 5, true, false);
-    assert!(left_peek[0] >= 0.0 && left_peek[0] + left_peek[2] <= 1920.0);
-    assert!(left_peek[2] > right[2], "peek rect should widen to accommodate peek pill");
+    let make_item = |idx: usize, with_peek: bool| BubbleItemSnapshot {
+        room_id: format!("!r{idx}:srv"),
+        clean_name: format!("Contact {idx}"),
+        avatar: None,
+        avatar_ready: false,
+        bridge: None,
+        bridge_account: None,
+        unread_count: 0,
+        unread_highlights: 0,
+        marked_unread: false,
+        is_muted: false,
+        is_typing: false,
+        is_expanded: false,
+        is_menu_open: false,
+        peek: with_peek.then(|| BubblePeekSnapshot {
+            room_id: format!("!r{idx}:srv"),
+            event_id: format!("$e{idx}"),
+            sender_name: format!("Contact {idx}"),
+            sender_seed: format!("@u{idx}:srv"),
+            is_group: false,
+            body: "Incoming peek that must hide during drag".into(),
+            kind: BubblePeekKind::Text,
+            time_label: "12:00".into(),
+            highlight: false,
+            burst_count: 1,
+        }),
+    };
+
+    // Use a non-default smaller viewport (e.g. 2560x1600 @ 2x = 1280x800, minus 36pt bar = 1280x764)
+    // to prove `on_layout` shrinks viewport cleanly with no `.max(1600)` bug.
+    let (vp_w, vp_h) = (1280.0_f32, 764.0_f32);
+    let spec = build_rail_overlay_spec(false);
+    let state = BubbleRailState {
+        snap: BubbleRailSnapshot {
+            revision: 1,
+            edge: BubbleEdge::Right,
+            rail_x_ratio: 1.0,
+            rail_y_ratio: 0.42,
+            items: vec![make_item(0, true), make_item(1, false), make_item(2, false)],
+            overflow_items: vec![make_item(3, false)],
+            overflow_open: true,
+            any_card_open: false,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let mut rt = Runtime::new(state, spec.view, (vp_w, vp_h), Env::new(true, 1.0));
+    rt.frame(0.0);
+    // Second frame applies `on_layout` viewport adoption (1280x764).
+    rt.frame(1.0 / 60.0);
+    assert!((rt.state.viewport_w - vp_w).abs() < 1.0);
+    assert!((rt.state.viewport_h - vp_h).abs() < 1.0);
+
+    let disc_center = |rt: &Runtime<BubbleRailState>, key: &str| {
+        let r = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("missing {key}"))
+            .rect;
+        [r[0] + r[2] * 0.5, r[1] + r[3] * 0.5]
+    };
+
+    // Grab the 3rd bubble in the stack (`bb-disc-!r2:srv`) at its exact center.
+    let start = disc_center(&rt, "bb-disc-!r2:srv");
+    rt.pointer_move(start[0], start[1]);
+    rt.pointer_down(start[0], start[1]);
+    rt.frame(2.0 / 60.0);
+
+    // Drag across right half -> screen center -> left half -> arbitrary spot `(310, 260)`.
+    for (step, target) in [
+        [start[0] - 40.0, start[1] - 20.0],
+        [vp_w * 0.5 + 10.0, 320.0],
+        [vp_w * 0.5 - 40.0, 300.0],
+        [310.0, 260.0],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        rt.pointer_move(target[0], target[1]);
+        rt.frame((3 + step) as f64 / 60.0);
+        assert!(rt.state.dragging, "rail must be actively dragging at step {step}");
+        let now = disc_center(&rt, "bb-disc-!r2:srv");
+        let err_x = (now[0] - target[0]).abs();
+        let err_y = (now[1] - target[1]).abs();
+        assert!(
+            err_x <= 1.5 && err_y <= 1.5,
+            "bubble must stay 1:1 locked to cursor at step {step}: target={target:?} actual={now:?}"
+        );
+    }
+
+    // Release at a slightly shifted final point `(322, 274)` and verify 0px snap-back jump.
+    let drop_pt = [322.0, 274.0];
+    rt.pointer_up(drop_pt[0], drop_pt[1]);
+    rt.frame(10.0 / 60.0);
+    assert!(!rt.state.dragging);
+    let after_drop = disc_center(&rt, "bb-disc-!r2:srv");
+    assert!(
+        (after_drop[0] - drop_pt[0]).abs() <= 1.5 && (after_drop[1] - drop_pt[1]).abs() <= 1.5,
+        "dropped bubble must settle at exact release point without jump: drop={drop_pt:?} after={after_drop:?}"
+    );
+    assert_eq!(rt.state.snap.edge, BubbleEdge::Left);
 }
 
 #[test]
@@ -824,39 +923,6 @@ fn write_private_atomic_replaces_file_with_0600_mode() {
         assert_eq!(mode, 0o600);
     }
     let _ = std::fs::remove_dir_all(&base);
-}
-
-#[test]
-fn bubble_drag_screen_point_bridges_rect_to_fullscreen_without_jump() {
-    use crate::bubbles::resolve_drag_screen_point;
-
-    let rest_origin = [1302.0, 340.0];
-    let mut shifted = false;
-    let mut last = [1558.0, 382.0];
-
-    // Before FullScreen is requested: always adds rest_origin.
-    let p1 = resolve_drag_screen_point([248.0, 42.0], rest_origin, false, false, &mut shifted, last);
-    assert_eq!(p1, [1550.0, 382.0]);
-    assert!(!shifted);
-    last = p1;
-
-    // After FullScreen is requested and even after surface_w resized, if compositor
-    // still delivers Rect-local pointer coords, keep using rest_origin with zero teleport.
-    let p2 = resolve_drag_screen_point([238.0, 44.0], rest_origin, true, true, &mut shifted, last);
-    assert_eq!(p2, [1540.0, 384.0]);
-    assert!(!shifted);
-    last = p2;
-
-    // Once compositor shifts surface origin to (0, 0), window_pt jumps by +rest_origin -> latch shifted.
-    let p3 = resolve_drag_screen_point([1532.0, 385.0], rest_origin, true, true, &mut shifted, last);
-    assert_eq!(p3, [1532.0, 385.0]);
-    assert!(shifted);
-    last = p3;
-
-    // Dragging all the way to the top-left corner stays in FullScreen coordinates (never flips back).
-    let p4 = resolve_drag_screen_point([40.0, 30.0], rest_origin, true, true, &mut shifted, last);
-    assert_eq!(p4, [40.0, 30.0]);
-    assert!(shifted);
 }
 
 #[test]

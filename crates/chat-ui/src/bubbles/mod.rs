@@ -3,9 +3,10 @@
 
 //! Native floating contact bubbles (PiP chat heads) built on two coordinated Rune
 //! Wayland layer-shell / cross-platform overlays:
-//! - `runechat-bubbles-rail`: tight-`Rect` click-through surface at rest (`KeyPolicy::None`,
-//!   `OverlayInput::Regions`) that expands to `FullScreen` only during active 2D dragging for
-//!   minimal idle VRAM, circular contact avatars, 4-quadrant badges, and live-peek pills.
+//! - `runechat-bubbles-rail`: full-clear-area click-through overlay (`OverlayPlacement::FullScreen`,
+//!   `ExclusiveZone::None`, `KeyPolicy::None`, `OverlayInput::Regions`, `.frame_latency(1)`,
+//!   `.release_gpu_when_hidden()`) for zero-jump 1:1 2D dragging, circular contact avatars,
+//!   4-quadrant badges, and live-peek pills.
 //! - `runechat-bubble-card`: on-demand PiP mini-chat card or bubble context menu
 //!   (`KeyPolicy::Exclusive` with `inhibit_shortcuts: false`, `OutsideArea` with
 //!   `OutsideHoleFrame::Overlay` punching a hole over the adjacent rail, destroyed
@@ -23,8 +24,6 @@ mod types;
 
 #[cfg(test)]
 pub(crate) use card_messages::extract_url_ranges;
-#[cfg(test)]
-pub(crate) use rail::resolve_drag_screen_point;
 #[cfg(test)]
 pub(crate) use types::sanitize_bubble_settings;
 pub use types::{
@@ -185,95 +184,33 @@ pub fn compute_card_outside_area(
     }
 }
 
-/// Inward companion width when idle (covers 180pt hover name pill + 8pt gap + shadow bleed).
-pub const RAIL_IDLE_INWARD_W: f32 = 214.0;
-/// Inward companion width when a live peek or overflow popover is open (266pt + gap + shadow).
-pub const RAIL_PEEK_INWARD_W: f32 = 296.0;
-/// Outer edge shadow/hover bleed beside the bubble column.
-pub const RAIL_OUTER_BLEED: f32 = 12.0;
-/// Extra vertical bleed above and below the bubble stack for hover scale & drop shadows.
-pub const RAIL_TOP_BLEED: f32 = 14.0;
-pub const RAIL_BOTTOM_BLEED: f32 = 26.0;
-/// Extra vertical space below the stack when the `+N` overflow popover is expanded.
-pub const RAIL_OVERFLOW_EXTRA_H: f32 = 240.0;
-
-/// Computes the tight rest-state overlay surface rect `[x, y, width, height]` that frames
-/// the visible bubble stack plus its inward hover/peek/overflow lane without allocating a
-/// full-screen swapchain while idle.
-pub fn compute_rail_rest_rect(
-    viewport_w: f32,
-    viewport_h: f32,
-    rail_x_ratio: f32,
-    rail_y_ratio: f32,
-    total_pinned: usize,
-    has_peek: bool,
-    overflow_open: bool,
-) -> [f32; 4] {
-    let vw = viewport_w.max(320.0);
-    let vh = viewport_h.max(240.0);
-    let (rail_left, rail_top) =
-        compute_rail_pos(vw, vh, rail_x_ratio, rail_y_ratio, total_pinned.max(1));
-    let is_right = effective_side_from_x(rail_left, vw) == BubbleEdge::Right;
-    let inward_w = if has_peek || overflow_open {
-        RAIL_PEEK_INWARD_W
-    } else {
-        RAIL_IDLE_INWARD_W
-    };
-    let desired_w = (RAIL_BUBBLE_LANE_W + inward_w + RAIL_OUTER_BLEED).min(vw);
-    let rect_x = if is_right {
-        (rail_left + RAIL_BUBBLE_LANE_W + RAIL_OUTER_BLEED - desired_w)
-            .clamp(0.0, (vw - desired_w).max(0.0))
-            .round()
-    } else {
-        (rail_left - RAIL_OUTER_BLEED)
-            .clamp(0.0, (vw - desired_w).max(0.0))
-            .round()
-    };
-    let rect_w = desired_w.min((vw - rect_x).max(RAIL_BUBBLE_LANE_W + 20.0)).round();
-
-    let stack_h = rail_stack_height(total_pinned.max(1));
-    let extra_bottom = if overflow_open {
-        RAIL_OVERFLOW_EXTRA_H
-    } else {
-        0.0
-    };
-    let rect_y = (rail_top - RAIL_TOP_BLEED).max(0.0).round();
-    let desired_h = (stack_h + RAIL_TOP_BLEED + RAIL_BOTTOM_BLEED + extra_bottom).min(vh);
-    let rect_h = desired_h.min((vh - rect_y).max(96.0)).round();
-
-    [rect_x, rect_y, rect_w, rect_h]
-}
-
 /// Constructs the `OverlaySpec` for the floating bubble rail.
-/// Uses a tight `OverlayPlacement::Rect` at rest for minimal VRAM and expands to
-/// `OverlayPlacement::FullScreen` only while the user is actively dragging the stack.
+/// Uses permanent `OverlayPlacement::FullScreen` + `OverlayInput::Regions` (click-through
+/// everywhere outside the bubble circles and active peeks) + `ExclusiveZone::None` so the
+/// compositor supplies the exact clear-area viewport (excluding panels like Waybar) on Frame 1
+/// and 2D dragging stays 1:1 cursor-locked with zero swapchain reallocations or origin races.
+/// `.release_gpu_when_hidden()` frees GPU memory whenever the rail is hidden, and
+/// `.frame_latency(1)` caps Linux Vulkan to a 2-buffer swapchain while visible.
 pub fn build_rail_overlay_spec(above_fullscreen: bool) -> OverlaySpec<BubbleRailState> {
     let layer = if above_fullscreen {
         WaylandLayer::Overlay
     } else {
         WaylandLayer::Top
     };
-    let initial_rect = compute_rail_rest_rect(1600.0, 900.0, 1.0, 0.42, 1, false, false);
     let spec = OverlaySpec::new(
         "runechat-bubbles-rail",
-        (initial_rect[2], initial_rect[3]),
+        (1600.0, 900.0),
         rail::rail_view,
     )
     .wayland_layer(layer)
     .exclusive_zone(ExclusiveZone::None)
     .options(OverlayOptions {
-        placement: Some(OverlayPlacement::Rect {
-            x: initial_rect[0],
-            y: initial_rect[1],
-            width: initial_rect[2],
-            height: initial_rect[3],
-        }),
+        placement: Some(OverlayPlacement::FullScreen),
         input: OverlayInput::Regions,
         keys: KeyPolicy::None,
         prewarm: false,
         ..Default::default()
     })
-    .on_displays(rail::rail_on_displays)
     .release_gpu_when_hidden()
     .suspend_during_file_dialog(true);
 

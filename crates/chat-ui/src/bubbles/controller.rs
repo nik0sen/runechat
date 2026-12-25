@@ -309,8 +309,6 @@ impl UiState {
     }
 
     pub fn commit_bubble_drag(&mut self, new_x_ratio: f32, new_y_ratio: f32) {
-        self.bubbles.drag_active = false;
-        self.bubbles.last_rail_rect = None;
         let xr = new_x_ratio.clamp(0.0, 1.0);
         let yr = new_y_ratio.clamp(0.0, 1.0);
         self.bubbles.settings.rail_x_ratio = Some(xr);
@@ -325,7 +323,7 @@ impl UiState {
         self.bubbles.settings.edge = effective_side_from_x(rail_left, self.bubbles.viewport_w);
         self.persist_bubble_settings(false);
         self.bubbles.bump();
-        self.sync_bubble_overlays(true);
+        self.sync_bubble_overlays(false);
     }
 
     pub fn set_bubble_auto_hide(&mut self, enabled: bool) {

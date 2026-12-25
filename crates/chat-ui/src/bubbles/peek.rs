@@ -230,9 +230,13 @@ pub(super) fn build_overflow_slot(s: &BubbleRailState, is_right: bool, pal: &Pal
         );
     }
 
-    let lane = el().w(RAIL_BUBBLE_LANE_W).center().child(pill);
+    let lane = el()
+        .key("bb-overflow-lane")
+        .w(RAIL_BUBBLE_LANE_W)
+        .center()
+        .child(pill);
 
-    if !s.snap.overflow_open {
+    if !s.snap.overflow_open || s.dragging {
         return lane;
     }
 

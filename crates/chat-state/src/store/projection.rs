@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.1
 // Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
 use gomuks_client::{LocationInfo, MatrixEvent};
 use serde_json::Value;
 
 use super::{RoomState, truncate_preview};
+use crate::bridge::BridgeKind;
 use crate::html::{
     is_big_emoji_text, matrix_html_to_markdown, strip_forwarded_prefix, strip_plain_reply_fallback,
 };
@@ -56,17 +59,25 @@ impl RoomState {
             }
         }
 
-        // Compute latest read receipt event_id per other user
+        // Compute latest human read receipt event_id per other user (excluding bridge bots,
+        // whose `m.read` receipts represent bridge delivery rather than human read status).
         let mut latest_receipt_per_user: HashMap<String, (i64, String)> = HashMap::new();
         for (ev_id, recs) in &self.receipts {
             for r in recs {
-                if r.user_id == own_user_id {
+                if r.user_id == own_user_id
+                    || BridgeKind::is_bridge_bot_mxid(&r.user_id, self.bridge_bot_user_id.as_deref())
+                {
+                    continue;
+                }
+                if !matches!(r.receipt_type.as_str(), "" | "m.read") {
                     continue;
                 }
                 let entry = latest_receipt_per_user
                     .entry(r.user_id.clone())
                     .or_insert((i64::MIN, String::new()));
-                if r.timestamp >= entry.0 {
+                if r.timestamp > entry.0
+                    || (r.timestamp == entry.0 && ev_id.as_str() > entry.1.as_str())
+                {
                     *entry = (r.timestamp, ev_id.clone());
                 }
             }
@@ -81,6 +92,9 @@ impl RoomState {
                     avatar_mxc: self.resolve_member_avatar(&uid),
                     user_id: uid,
                 });
+        }
+        for list in receipts_by_event.values_mut() {
+            list.sort_by(|a, b| a.user_id.cmp(&b.user_id));
         }
 
         let pinned_set: HashSet<&str> = self.pinned_event_ids.iter().map(String::as_str).collect();
@@ -469,17 +483,40 @@ impl RoomState {
             .cloned()
             .unwrap_or_default();
         let is_pinned = pinned_set.contains(ev.event_id.as_str());
-        let poll_votes_hash = poll.as_ref().map(|p| p.total_votes as u64).unwrap_or(0);
-
-        let rev_hash = (ev.rowid as u64)
-            ^ (ev.last_edit_rowid.unwrap_or(0) as u64).rotate_left(13)
-            ^ (reactions.len() as u64).rotate_left(29)
-            ^ (read_by.len() as u64).rotate_left(7)
-            ^ (poll_votes_hash).rotate_left(19)
-            ^ (if ev.is_redacted() { 1 } else { 0 })
-            ^ (if ev.is_pending_send() { 2 } else { 0 })
-            ^ (if is_pinned { 4 } else { 0 })
-            ^ (thread_counts.get(&ev.event_id).copied().unwrap_or(0) as u64).rotate_left(41);
+        let mut hasher = DefaultHasher::new();
+        ev.rowid.hash(&mut hasher);
+        ev.event_id.hash(&mut hasher);
+        ev.last_edit_rowid.hash(&mut hasher);
+        ev.is_redacted().hash(&mut hasher);
+        ev.is_pending_send().hash(&mut hasher);
+        ev.send_error.hash(&mut hasher);
+        sender_name.hash(&mut hasher);
+        sender_avatar.hash(&mut hasher);
+        grouped_with_prev.hash(&mut hasher);
+        show_date_divider.hash(&mut hasher);
+        is_pinned.hash(&mut hasher);
+        thread_counts.get(&ev.event_id).copied().unwrap_or(0).hash(&mut hasher);
+        reactions.len().hash(&mut hasher);
+        for rxn in &reactions {
+            rxn.key.hash(&mut hasher);
+            rxn.count.hash(&mut hasher);
+            rxn.own_event_id.is_some().hash(&mut hasher);
+        }
+        read_by.len().hash(&mut hasher);
+        for rr in &read_by {
+            rr.user_id.hash(&mut hasher);
+            rr.display_name.hash(&mut hasher);
+            rr.avatar_mxc.hash(&mut hasher);
+        }
+        if let Some(p) = poll.as_ref() {
+            p.total_votes.hash(&mut hasher);
+            p.ended.hash(&mut hasher);
+            for opt in &p.answers {
+                opt.votes.hash(&mut hasher);
+                opt.own_voted.hash(&mut hasher);
+            }
+        }
+        let rev_hash = hasher.finish();
 
         TimelineMessage {
             event_id: ev.event_id.clone(),

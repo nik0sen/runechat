@@ -1082,3 +1082,165 @@ fn sidebar_preview_reaction_tracks_latest_reactions_and_clears_on_new_message() 
     assert_eq!(row3.preview, "See you tomorrow");
     assert_eq!(row3.preview_reaction, None);
 }
+
+#[test]
+fn bridge_bot_receipts_excluded_and_revision_invalidates_on_reader_or_reaction_change() {
+    let mut st = ChatState::default();
+    st.client_state.user_id = "@me:ex".into();
+    st.selected_room_id = Some("!wa:ex".into());
+
+    let bridge_ev: MatrixEvent = serde_json::from_value(json!({
+        "rowid": 1,
+        "room_id": "!wa:ex",
+        "event_id": "$bridge",
+        "sender": "@whatsappbot:ex",
+        "type": "m.bridge",
+        "state_key": "ex/whatsapp",
+        "timestamp": 100i64,
+        "content": {
+            "bridgebot": "@custom_bridge_bot:ex",
+            "protocol": { "id": "whatsapp" }
+        }
+    }))
+    .unwrap();
+    let msg1: MatrixEvent = serde_json::from_value(json!({
+        "rowid": 10,
+        "timeline_rowid": 1,
+        "room_id": "!wa:ex",
+        "event_id": "$m1",
+        "sender": "@me:ex",
+        "type": "m.room.message",
+        "timestamp": 1000i64,
+        "content": { "msgtype": "m.text", "body": "first" }
+    }))
+    .unwrap();
+    let msg2: MatrixEvent = serde_json::from_value(json!({
+        "rowid": 11,
+        "timeline_rowid": 2,
+        "room_id": "!wa:ex",
+        "event_id": "$m2",
+        "sender": "@me:ex",
+        "type": "m.room.message",
+        "timestamp": 1005i64,
+        "content": { "msgtype": "m.text", "body": "second" },
+        "reactions": { "👍": 1 }
+    }))
+    .unwrap();
+
+    let mut receipts = HashMap::new();
+    receipts.insert(
+        "$m1".into(),
+        vec![
+            Receipt {
+                user_id: "@whatsappbot:ex".into(),
+                receipt_type: "m.read".into(),
+                event_id: "$m1".into(),
+                timestamp: 1001,
+                ..Default::default()
+            },
+            Receipt {
+                user_id: "@custom_bridge_bot:ex".into(),
+                receipt_type: "m.read".into(),
+                event_id: "$m1".into(),
+                timestamp: 1002,
+                ..Default::default()
+            },
+            Receipt {
+                user_id: "@alice:ex".into(),
+                receipt_type: "m.read".into(),
+                event_id: "$m1".into(),
+                timestamp: 1003,
+                ..Default::default()
+            },
+        ],
+    );
+
+    let mut rooms = HashMap::new();
+    rooms.insert(
+        "!wa:ex".into(),
+        SyncRoom {
+            meta: Some(RoomMeta {
+                room_id: "!wa:ex".into(),
+                name: Some("Group".into()),
+                ..Default::default()
+            }),
+            events: vec![bridge_ev, msg1, msg2],
+            timeline: vec![
+                TimelineTuple { timeline_rowid: 1, event_rowid: 10 },
+                TimelineTuple { timeline_rowid: 2, event_rowid: 11 },
+            ],
+            receipts,
+            ..Default::default()
+        },
+    );
+    st.apply_sync_complete(SyncComplete { rooms, ..Default::default() });
+
+    let r = st.rooms.get("!wa:ex").unwrap();
+    let p1 = r.projected.iter().find(|m| m.event_id == "$m1").unwrap();
+    assert_eq!(p1.read_by.len(), 1, "bridge bots must not appear in human read_by");
+    assert_eq!(p1.read_by[0].user_id, "@alice:ex");
+    let rev_m1_alice = p1.revision;
+    let rev_m2_one_like = r.projected.iter().find(|m| m.event_id == "$m2").unwrap().revision;
+
+    // Now Alice advances to $m2 while Bob reads $m1 (so $m1 STILL has read_by.len() == 1!),
+    // and $m2's thumbs-up count grows from 1 -> 2 (so reactions.len() STILL == 1!).
+    let mut delta_receipts = HashMap::new();
+    delta_receipts.insert(
+        "$m2".into(),
+        vec![Receipt {
+            user_id: "@alice:ex".into(),
+            receipt_type: "m.read".into(),
+            event_id: "$m2".into(),
+            timestamp: 1010,
+            ..Default::default()
+        }],
+    );
+    delta_receipts.insert(
+        "$m1".into(),
+        vec![Receipt {
+            user_id: "@bob:ex".into(),
+            receipt_type: "m.read".into(),
+            event_id: "$m1".into(),
+            timestamp: 1009,
+            ..Default::default()
+        }],
+    );
+    let msg2_updated: MatrixEvent = serde_json::from_value(json!({
+        "rowid": 11,
+        "timeline_rowid": 2,
+        "room_id": "!wa:ex",
+        "event_id": "$m2",
+        "sender": "@me:ex",
+        "type": "m.room.message",
+        "timestamp": 1005i64,
+        "content": { "msgtype": "m.text", "body": "second" },
+        "reactions": { "👍": 2 }
+    }))
+    .unwrap();
+    let mut delta_rooms = HashMap::new();
+    delta_rooms.insert(
+        "!wa:ex".into(),
+        SyncRoom {
+            events: vec![msg2_updated],
+            receipts: delta_receipts,
+            ..Default::default()
+        },
+    );
+    st.apply_sync_complete(SyncComplete { rooms: delta_rooms, ..Default::default() });
+
+    let r = st.rooms.get("!wa:ex").unwrap();
+    let p1_after = r.projected.iter().find(|m| m.event_id == "$m1").unwrap();
+    let p2_after = r.projected.iter().find(|m| m.event_id == "$m2").unwrap();
+    assert_eq!(p1_after.read_by.len(), 1);
+    assert_eq!(p1_after.read_by[0].user_id, "@bob:ex");
+    assert_ne!(
+        p1_after.revision, rev_m1_alice,
+        "swapping reader identity with same read_by.len() must invalidate row revision"
+    );
+    assert_eq!(p2_after.read_by.len(), 1);
+    assert_eq!(p2_after.read_by[0].user_id, "@alice:ex");
+    assert_ne!(
+        p2_after.revision, rev_m2_one_like,
+        "changing reaction count with same reactions.len() must invalidate row revision"
+    );
+}

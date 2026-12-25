@@ -15,6 +15,7 @@ use crate::model::*;
 pub struct RoomState {
     pub meta: RoomMeta,
     pub bridge: Option<BridgeKind>,
+    pub bridge_bot_user_id: Option<String>,
     pub is_favourite: bool,
     pub is_low_priority: bool,
     pub custom_tags: HashSet<String>,
@@ -470,6 +471,9 @@ impl RoomState {
         if let Some(b) = BridgeKind::from_state_event(&ev) {
             self.bridge = Some(b);
         }
+        if let Some(bot) = BridgeKind::bridge_bot_from_state_event(&ev) {
+            self.bridge_bot_user_id = Some(bot);
+        }
 
         // Handle local-echo -> remote-echo dedup via transaction_id
         if let Some(txn) = ev.transaction_id.as_deref().filter(|s| !s.is_empty()) {
@@ -497,6 +501,47 @@ impl RoomState {
         if ev.rowid != 0 {
             self.events_by_rowid.insert(ev.rowid, ev);
         }
+    }
+
+    pub fn upsert_receipts(&mut self, ev_id: String, recs: Vec<Receipt>) {
+        for r in recs {
+            let mut is_older = false;
+            for (other_ev, other_list) in &mut self.receipts {
+                if other_ev == &ev_id {
+                    continue;
+                }
+                other_list.retain(|existing| {
+                    let same_slot = existing.user_id == r.user_id
+                        && existing.receipt_type == r.receipt_type
+                        && existing.thread_id == r.thread_id;
+                    if !same_slot {
+                        return true;
+                    }
+                    if r.timestamp >= existing.timestamp {
+                        false
+                    } else {
+                        is_older = true;
+                        true
+                    }
+                });
+            }
+            if is_older {
+                continue;
+            }
+            let bucket = self.receipts.entry(ev_id.clone()).or_default();
+            if let Some(existing) = bucket.iter_mut().find(|e| {
+                e.user_id == r.user_id
+                    && e.receipt_type == r.receipt_type
+                    && e.thread_id == r.thread_id
+            }) {
+                if r.timestamp >= existing.timestamp {
+                    *existing = r;
+                }
+            } else {
+                bucket.push(r);
+            }
+        }
+        self.receipts.retain(|_, list| !list.is_empty());
     }
 
     pub fn insert_timeline_entry(&mut self, timeline_rowid: i64, event_rowid: i64) {

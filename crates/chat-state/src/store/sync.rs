@@ -174,7 +174,7 @@ impl ChatState {
             {
                 own_read_receipt_events.push(ev_id.clone());
             }
-            room.receipts.insert(ev_id, recs);
+            room.upsert_receipts(ev_id, recs);
         }
 
         if timeline_changed || is_selected {
@@ -304,7 +304,7 @@ impl ChatState {
                 }
             }
             for (ev_id, recs) in resp.receipts {
-                room.receipts.insert(ev_id, recs);
+                room.upsert_receipts(ev_id, recs);
             }
             room.has_more_history = resp.has_more;
             room.loading_history = false;

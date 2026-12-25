@@ -81,6 +81,43 @@ impl BridgeKind {
         proto.map(Self::from_protocol_id)
     }
 
+    /// Extracts the `bridgebot` MXID from an `m.bridge` / `uk.half-shot.bridge` state event.
+    pub fn bridge_bot_from_state_event(ev: &MatrixEvent) -> Option<String> {
+        let et = ev.effective_type();
+        if et != "m.bridge" && et != "uk.half-shot.bridge" && et != "com.beeper.bridge" {
+            return None;
+        }
+        ev.effective_content()
+            .get("bridgebot")
+            .and_then(Value::as_str)
+            .filter(|s| s.starts_with('@'))
+            .map(str::to_owned)
+    }
+
+    /// True if `mxid` is the room's bridge bot (which sends delivery `m.read` receipts when
+    /// forwarding outgoing messages to the bridged network, not human read receipts).
+    pub fn is_bridge_bot_mxid(mxid: &str, room_bridge_bot: Option<&str>) -> bool {
+        if room_bridge_bot == Some(mxid) {
+            return true;
+        }
+        let Some(local) = mxid.strip_prefix('@').and_then(|s| s.split(':').next()) else {
+            return false;
+        };
+        matches!(
+            local.to_ascii_lowercase().as_str(),
+            "whatsappbot"
+                | "telegrambot"
+                | "signalbot"
+                | "discordbot"
+                | "slackbot"
+                | "imessagebot"
+                | "instagrambot"
+                | "metabot"
+                | "gmessagesbot"
+                | "messengerbot"
+        )
+    }
+
     /// Heuristic fallback from a DM partner's MXID (`@whatsapp_...`, `@telegram_...`, etc.).
     pub fn from_mxid_heuristic(mxid: &str) -> Option<Self> {
         let local = mxid.strip_prefix('@')?.split(':').next()?.to_ascii_lowercase();

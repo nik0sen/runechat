@@ -213,6 +213,11 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
                         .link_previews
                         .iter()
                         .any(|lp| st.is_media_ready(lp.image_mxc.as_deref(), false));
+                    let read_av_ready = msg
+                        .read_by
+                        .iter()
+                        .take(5)
+                        .all(|rr| rr.avatar_mxc.is_none() || st.is_media_ready(rr.avatar_mxc.as_deref(), true));
                     let media_state: u8 = if let Some(m) = msg.media_mxc.as_deref() {
                         let k = UiState::media_cache_key(m, false);
                         if st.is_media_failed(Some(m), false) {
@@ -277,7 +282,8 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
                         | (u16::from(is_highlighted) << 7)
                         | (u16::from(spoiler_open) << 8)
                         | (u16::from(compact) << 9)
-                        | (u16::from(narrow_chat) << 10);
+                        | (u16::from(narrow_chat) << 10)
+                        | (u16::from(read_av_ready) << 11);
                     let memo_ver = (
                         msg.revision,
                         theme_ver,

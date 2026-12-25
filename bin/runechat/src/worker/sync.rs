@@ -159,7 +159,12 @@ pub(super) async fn run_server_event_bridge(
                         changed = true;
                     }
                     ServerEvent::SendComplete(sc) => {
+                        let is_active =
+                            st.chat.selected_room_id.as_deref() == Some(sc.event.room_id.as_str());
                         st.chat.apply_send_complete(*sc);
+                        if is_active {
+                            st.timeline_key_ver = st.timeline_key_ver.wrapping_add(1);
+                        }
                         needs_media_scan = true;
                         changed = true;
                     }

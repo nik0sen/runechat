@@ -455,32 +455,6 @@ pub(super) fn build_message_row_opts(
         );
     }
 
-    // Read receipts row (WhatsApp ✓✓ seen + Element avatar chips)
-    if !in_thread_panel && !msg.read_by.is_empty() {
-        let mut rr_row = row().w_full().pr(4.0).gap(4.0).center_y().pt(1.0).child(spacer());
-        if msg.is_own {
-            rr_row = rr_row.child(ui_icon(&icons::CHECK_CHECK, 13.0, pal.blue));
-        }
-        for reader in msg.read_by.iter().take(5) {
-            rr_row = rr_row.child(build_avatar(
-                s,
-                reader.avatar_mxc.as_deref(),
-                &reader.display_name,
-                &reader.user_id,
-                16.0,
-                pal,
-            ));
-        }
-        if msg.read_by.len() > 5 {
-            rr_row = rr_row.child(
-                text(format!("+{}", msg.read_by.len() - 5))
-                    .font(TYPE_BADGE)
-                    .color(pal.fg_muted),
-            );
-        }
-        content_col = content_col.child(rr_row);
-    }
-
     let rid_ctx = room_id.to_owned();
     let eid_ctx = msg.event_id.clone();
     let is_real = !matches!(msg.kind, MessageKind::Redacted) && !msg.event_id.starts_with('~');
@@ -517,6 +491,42 @@ pub(super) fn build_message_row_opts(
         })
         .child(left_col)
         .child(content_col);
+
+    // Inline bottom-right read receipt chips (zero extra vertical gap between grouped messages)
+    if !in_thread_panel && !msg.read_by.is_empty() {
+        let mut names: Vec<String> = msg
+            .read_by
+            .iter()
+            .take(5)
+            .map(|r| strip_bridge_suffix(&r.display_name, room_bridge.as_ref()).to_owned())
+            .collect();
+        if msg.read_by.len() > 5 {
+            names.push(format!("+{} more", msg.read_by.len() - 5));
+        }
+        let seen_tip = format!("Seen by {}", names.join(", "));
+        let mut rr_cluster = row().gap(3.0).center_y().pr(2.0).help(seen_tip);
+        if msg.is_own {
+            rr_cluster = rr_cluster.child(ui_icon(&icons::CHECK_CHECK, 12.5, pal.blue));
+        }
+        for reader in msg.read_by.iter().take(5) {
+            rr_cluster = rr_cluster.child(build_avatar(
+                s,
+                reader.avatar_mxc.as_deref(),
+                &reader.display_name,
+                &reader.user_id,
+                15.0,
+                pal,
+            ));
+        }
+        if msg.read_by.len() > 5 {
+            rr_cluster = rr_cluster.child(
+                text(format!("+{}", msg.read_by.len() - 5))
+                    .font(TYPE_BADGE)
+                    .color(pal.fg_muted),
+            );
+        }
+        msg_row = msg_row.child(col().shrink_by(0.0).pb(1.0).child(spacer()).child(rr_cluster));
+    }
 
     // Compact frosted hover action toolbar pinned cleanly inside top-right
     if is_real {

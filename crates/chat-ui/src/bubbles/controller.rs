@@ -22,9 +22,18 @@ impl UiState {
         rail: OverlayHandle<BubbleRailState>,
         card: OverlayHandle<BubbleCardState>,
     ) {
+        self.bubbles.rail_caps = rail.capabilities();
         self.bubbles.rail_handle = Some(rail);
         self.bubbles.card_handle = Some(card);
         self.sync_bubble_overlays(false);
+    }
+
+    pub fn on_bubble_rail_created(&mut self, caps: rune::OverlayCapabilities) {
+        self.bubbles.rail_caps = caps;
+        if self.bubbles.overlays_unsupported() {
+            self.collapse_bubble_card_inner(false);
+            self.sync_bubble_overlays(false);
+        }
     }
 
     pub fn is_room_bubbled(&self, room_id: &str) -> bool {
@@ -34,6 +43,18 @@ impl UiState {
     pub fn toggle_bubble_room(&mut self, room_id: &str, tx: Option<&mut Tx>) {
         if self.bubbles.is_pinned(room_id) {
             self.unbubble_room(room_id, tx);
+            return;
+        }
+        if let Some(ref rail) = self.bubbles.rail_handle {
+            self.bubbles.rail_caps = rail.capabilities();
+        }
+        if self.bubbles.overlays_unsupported() {
+            if let Some(tx) = tx {
+                self.set_toast_tx(
+                    "Floating bubbles require a compositor with layer-shell / overlay support",
+                    tx,
+                );
+            }
             return;
         }
         if self.bubbles.settings.pinned_rooms.len() >= MAX_PINNED_BUBBLES {

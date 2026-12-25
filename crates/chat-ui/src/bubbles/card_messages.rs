@@ -8,15 +8,13 @@ use rune::{
 };
 use rune_kit::{Kit, ScrollBar};
 
-use super::rail::build_overlay_avatar;
-use super::{
-    BubbleCardState, BubbleChatSnapshot, BubbleMessageSnapshot,
-};
+use super::card::jump_to_main_window;
+use super::{BubbleCardState, BubbleChatSnapshot, BubbleMessageSnapshot};
 use crate::icons::{self, ui_icon};
+use crate::sidebar::build_avatar_from_image;
 use crate::state::UiAction;
 use crate::theme::{Palette, TYPE_BADGE, TYPE_META, mono_style, ui_style};
 
-use super::card::jump_to_main_window;
 pub(super) fn build_card_timeline(
     s: &BubbleCardState,
     chat: &BubbleChatSnapshot,
@@ -400,7 +398,7 @@ fn build_compact_message(
     } else {
         if chat.is_group {
             if !msg.grouped_with_prev {
-                line = line.child(build_overlay_avatar(
+                line = line.child(build_avatar_from_image(
                     msg.sender_avatar.as_ref(),
                     &msg.sender_name,
                     &msg.sender,

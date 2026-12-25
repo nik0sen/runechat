@@ -12,10 +12,9 @@ use super::{
     BubblePeekSnapshot, BubbleRailState,
 };
 use crate::icons::{self, ui_icon};
-use crate::sidebar::format_badge_count;
+use crate::sidebar::{build_avatar_from_image, format_badge_count};
 use crate::theme::{Palette, TYPE_BADGE, TYPE_META, glass_panel, mono_style, ui_style};
 
-use super::rail::build_overlay_avatar;
 pub(super) fn build_peek_pill(
     peek: &BubblePeekSnapshot,
     clean_room_name: &str,
@@ -92,19 +91,6 @@ pub(super) fn build_peek_pill(
             .wrap()
             .max_lines(2)
             .w_full(),
-        BubblePeekKind::Reaction { emoji } => row()
-            .w_full()
-            .gap(5.0)
-            .center_y()
-            .child(text(emoji).font(ui_style(13.0, 500.0)))
-            .child(
-                text(&peek.body)
-                    .font(ui_style(12.5, 450.0))
-                    .color(pal.fg_mid)
-                    .truncate()
-                    .grow(1.0)
-                    .min_w(0.0),
-            ),
         other => {
             let (ic, col_ic) = match other {
                 BubblePeekKind::Image => (&icons::IMAGE, pal.blue),
@@ -114,7 +100,7 @@ pub(super) fn build_peek_pill(
                 BubblePeekKind::Location => (&icons::MAP_PIN, pal.red),
                 BubblePeekKind::Poll => (&icons::BAR_CHART_2, pal.accent),
                 BubblePeekKind::Sticker => (&icons::SPARKLES, pal.yellow),
-                BubblePeekKind::Text | BubblePeekKind::Reaction { .. } => (&icons::MESSAGE_SQUARE, pal.fg_muted),
+                BubblePeekKind::Text => (&icons::MESSAGE_SQUARE, pal.fg_muted),
             };
             row()
                 .w_full()
@@ -272,7 +258,7 @@ pub(super) fn build_overflow_slot(s: &BubbleRailState, is_right: bool, pal: &Pal
                     });
                 }
             })
-            .child(build_overlay_avatar(
+            .child(build_avatar_from_image(
                 item.avatar.as_ref(),
                 &item.clean_name,
                 &item.room_id,

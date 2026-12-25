@@ -161,8 +161,15 @@ fn main() {
         });
 
         let initial_bubbles = load_bubble_settings();
+        let h_caps = handle.clone();
         let rail_overlay = app.overlay(
-            build_rail_overlay_spec(initial_bubbles.above_fullscreen),
+            build_rail_overlay_spec(initial_bubbles.above_fullscreen).on_created(move |created| {
+                let caps = created.capabilities;
+                h_caps.update_if(move |st, _| {
+                    st.on_bubble_rail_created(caps);
+                    false
+                });
+            }),
             BubbleRailState {
                 main_handle: Some(handle.clone()),
                 ..Default::default()

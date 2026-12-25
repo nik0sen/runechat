@@ -183,13 +183,13 @@ impl ThemeConfig {
         Self::default()
     }
 
-    pub fn load_from_runeshell() -> Self {
-        Self::load()
-    }
-
     pub fn parse_toml(raw: &str) -> Self {
-        let Ok(file) = toml::from_str::<ThemeTomlFile>(raw) else {
-            return Self::default();
+        let file = match toml::from_str::<ThemeTomlFile>(raw) {
+            Ok(f) => f,
+            Err(e) => {
+                tracing::warn!(error = %e, "failed to parse theme.toml; using default theme");
+                return Self::default();
+            }
         };
         let variant = file
             .variant

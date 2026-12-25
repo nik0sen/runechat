@@ -5,7 +5,7 @@ mod avatar;
 mod rail;
 mod row;
 
-pub use avatar::build_avatar;
+pub use avatar::{build_avatar, build_avatar_from_image};
 pub use rail::build_spaces_rail;
 
 use self::row::build_room_row;

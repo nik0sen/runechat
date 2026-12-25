@@ -7,16 +7,15 @@ use rune::{
     row, text,
 };
 
-use super::rail::build_overlay_avatar;
+use super::card::jump_to_main_window;
 use super::{
-    CARD_SHADOW_BLEED, MENU_HEIGHT, MENU_WIDTH,
-    BubbleCardState, BubbleEdge, BubbleMenuSnapshot,
+    CARD_SHADOW_BLEED, MENU_HEIGHT, MENU_WIDTH, BubbleCardState, BubbleEdge, BubbleMenuSnapshot,
 };
 use crate::icons::{self, ui_icon};
+use crate::sidebar::build_avatar_from_image;
 use crate::state::UiAction;
 use crate::theme::{Palette, TYPE_SUB, glass_panel, ui_style};
 
-use super::card::jump_to_main_window;
 pub(super) fn build_context_menu(
     s: &BubbleCardState,
     menu: &BubbleMenuSnapshot,
@@ -45,7 +44,7 @@ pub(super) fn build_context_menu(
                 .py(5.0)
                 .gap(8.0)
                 .center_y()
-                .child(build_overlay_avatar(
+                .child(build_avatar_from_image(
                     menu.avatar.as_ref(),
                     &menu.clean_name,
                     &menu.room_id,

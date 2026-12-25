@@ -20,7 +20,10 @@ use crate::state::{UiAction, UiState};
 
 impl UiState {
     pub fn should_suppress_os_notification(&self, room_id: &str) -> bool {
-        if self.bubbles.expanded_room_id.as_deref() == Some(room_id) {
+        if self.bubbles.overlays_unsupported() {
+            return false;
+        }
+        if self.bubbles.expanded_room_id.as_deref() == Some(room_id) && self.bubbles.card_visible {
             return true;
         }
         self.bubbles.settings.suppress_os_notifications
@@ -487,6 +490,9 @@ impl UiState {
     /// native bubble overlays. Deduplicates redraws and Wayland surface commits via
     /// scoped fingerprints & cached placement/outside values.
     pub fn sync_bubble_overlays(&mut self, animated: bool) {
+        if let Some(ref rail) = self.bubbles.rail_handle {
+            self.bubbles.rail_caps = rail.capabilities();
+        }
         let show_rail = self.bubbles.should_show_rail(self.chat.window_focused);
         let want_card = show_rail
             && (self.bubbles.expanded_room_id.is_some()

@@ -32,15 +32,22 @@ pub(super) async fn handle_action(
         } => {
             info!("attempting Matrix login on {homeserver}");
             match client.login(homeserver, username, password).await {
-                Ok(()) => {
-                    if let Ok(cs) = client.get_state().await {
+                Ok(()) => match client.get_state().await {
+                    Ok(cs) => {
                         handle.update(move |st, _| {
                             st.login_busy = false;
                             st.login_error = None;
                             st.chat.set_client_state(cs);
                         });
                     }
-                }
+                    Err(e) => {
+                        let msg = format!("Login succeeded, but loading state failed: {e}");
+                        handle.update(move |st, _| {
+                            st.login_busy = false;
+                            st.login_error = Some(msg);
+                        });
+                    }
+                },
                 Err(e) => {
                     let msg = e.to_string();
                     handle.update(move |st, _| {
@@ -53,15 +60,22 @@ pub(super) async fn handle_action(
         UiAction::Verify { recovery_key } => {
             info!("verifying device with recovery key");
             match client.verify(recovery_key).await {
-                Ok(()) => {
-                    if let Ok(cs) = client.get_state().await {
+                Ok(()) => match client.get_state().await {
+                    Ok(cs) => {
                         handle.update(move |st, _| {
                             st.verify_busy = false;
                             st.verify_error = None;
                             st.chat.set_client_state(cs);
                         });
                     }
-                }
+                    Err(e) => {
+                        let msg = format!("Verification succeeded, but loading state failed: {e}");
+                        handle.update(move |st, _| {
+                            st.verify_busy = false;
+                            st.verify_error = Some(msg);
+                        });
+                    }
+                },
                 Err(e) => {
                     let msg = e.to_string();
                     handle.update(move |st, _| {
@@ -72,7 +86,11 @@ pub(super) async fn handle_action(
             }
         }
         UiAction::Logout => {
-            let _ = client.logout().await;
+            if let Err(e) = client.logout().await {
+                warn!("logout failed: {e}");
+                let msg = format!("Logout failed: {e}");
+                handle.update(move |st, tx| st.set_toast_tx(msg, tx));
+            }
         }
         UiAction::SelectRoom {
             room_id,

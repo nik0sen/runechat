@@ -5,7 +5,7 @@ use super::{build_avatar, format_badge_count};
 
 
 use chat_state::{
-    BridgeKind, SidebarRoomRow, strip_bridge_suffix,
+    SidebarRoomRow, strip_bridge_suffix,
 };
 use rune::tok::motion;
 use rune::{
@@ -47,12 +47,7 @@ pub(super) fn build_room_row(
     // Pin a razor-sharp circular vector bridge mark to the bottom-right of bridged avatars
     let avatar = if let Some(bridge) = r.bridge.as_ref() {
         let bc = pal.bridge_account_color(bridge, r.bridge_account.as_ref());
-        let brand_ic = match bridge {
-            BridgeKind::WhatsApp => &icons::BRAND_WHATSAPP,
-            BridgeKind::Telegram => &icons::BRAND_TELEGRAM,
-            BridgeKind::Signal => &icons::BRAND_SIGNAL,
-            _ => &icons::BRAND_BRIDGE,
-        };
+        let brand_ic = icons::bridge_icon(bridge);
         let badge_tip = match r.bridge_account.as_ref().filter(|a| a.account_count > 1) {
             Some(acc) => format!("{} · {}", bridge.label(), acc.label),
             None => bridge.label().to_owned(),

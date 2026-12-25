@@ -24,15 +24,25 @@ pub fn build_gif_http() -> reqwest::Client {
 }
 
 fn gif_cache_dir() -> PathBuf {
-    let base = std::env::var("XDG_CACHE_HOME")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_owned());
-            PathBuf::from(home).join(".cache")
-        });
-    base.join("runechat").join("gifs")
+    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME")
+        && !xdg.is_empty()
+    {
+        return PathBuf::from(xdg).join("runechat").join("gifs");
+    }
+    if let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+    {
+        return PathBuf::from(home)
+            .join(".cache")
+            .join("runechat")
+            .join("gifs");
+    }
+    if let Ok(local) = std::env::var("LOCALAPPDATA")
+        && !local.is_empty()
+    {
+        return PathBuf::from(local).join("runechat").join("gifs");
+    }
+    gomuks_client::GomuksConfig::private_temp_dir().join("gifs")
 }
 
 fn slugify_query(q: &str) -> String {

@@ -62,27 +62,47 @@ pub(super) async fn handle_send_action(
                     .media_mimetype()
                     .unwrap_or("application/octet-stream")
                     .to_owned();
-                if let Ok(bytes) = client
+                match client
                     .download_media_with_keys(mxc, enc, false, keys.as_ref())
                     .await
-                    && let Ok(base_content) = client
+                {
+                    Ok(bytes) => match client
                         .upload_media(bytes, &fname, &mime, is_enc_target, orig.is_voice_message())
                         .await
-                {
-                    let cap = orig.media_caption().unwrap_or("").to_owned();
-                    let params = SendMessageParams {
-                        room_id: to_room_id,
-                        base_content: Some(base_content),
-                        text: cap,
-                        relates_to: None,
-                        mentions: None,
-                        url_previews: Vec::new(),
-                        extra: None,
-                    };
-                    if let Ok(ev) = client.send_message(params).await {
-                        handle.update(move |st, _| st.chat.apply_local_echo(ev));
+                    {
+                        Ok(base_content) => {
+                            let cap = orig.media_caption().unwrap_or("").to_owned();
+                            let params = SendMessageParams {
+                                room_id: to_room_id,
+                                base_content: Some(base_content),
+                                text: cap,
+                                relates_to: None,
+                                mentions: None,
+                                url_previews: Vec::new(),
+                                extra: None,
+                            };
+                            match client.send_message(params).await {
+                                Ok(ev) => {
+                                    handle.update(move |st, _| st.chat.apply_local_echo(ev));
+                                }
+                                Err(e) => {
+                                    let msg = format!("Forward failed: {e}");
+                                    handle.update(move |st, tx| st.set_toast_tx(msg, tx));
+                                }
+                            }
+                            return;
+                        }
+                        Err(e) => {
+                            let msg = format!("Forward media upload failed: {e}");
+                            handle.update(move |st, tx| st.set_toast_tx(msg, tx));
+                            return;
+                        }
+                    },
+                    Err(e) => {
+                        let msg = format!("Forward media download failed: {e}");
+                        handle.update(move |st, tx| st.set_toast_tx(msg, tx));
+                        return;
                     }
-                    return;
                 }
             }
             let body = orig.body().to_owned();
@@ -96,8 +116,14 @@ pub(super) async fn handle_send_action(
                     url_previews: Vec::new(),
                     extra: None,
                 };
-                if let Ok(ev) = client.send_message(params).await {
-                    handle.update(move |st, _| st.chat.apply_local_echo(ev));
+                match client.send_message(params).await {
+                    Ok(ev) => {
+                        handle.update(move |st, _| st.chat.apply_local_echo(ev));
+                    }
+                    Err(e) => {
+                        let msg = format!("Forward failed: {e}");
+                        handle.update(move |st, tx| st.set_toast_tx(msg, tx));
+                    }
                 }
             }
         }

@@ -9,9 +9,10 @@ use chat_state::{
     BridgeAccount, BridgeKind, MessageKind, ReactionPill, ReplyQuote,
 };
 use gomuks_client::EncryptedFileKeys;
-use rune::{AppHandle, Image, OverlayHandle, TextEdit, WakeKey};
+use rune::{AppHandle, Image, OverlayCapabilities, OverlayHandle, OverlaySupport, TextEdit, WakeKey};
+use tracing::warn;
 
-use crate::state::{UiState, data_dir_path};
+use crate::state::{UiState, data_dir_path, write_private_atomic};
 use crate::theme::ThemeConfig;
 
 
@@ -81,32 +82,41 @@ impl BubbleSettings {
     }
 }
 
-pub fn bubble_settings_path() -> PathBuf {
-    data_dir_path().join("bubbles.json")
+pub fn bubble_settings_path() -> Option<PathBuf> {
+    Some(data_dir_path()?.join("bubbles.json"))
 }
 
 pub fn load_bubble_settings() -> BubbleSettings {
-    let mut cfg = std::fs::read_to_string(bubble_settings_path())
-        .ok()
-        .and_then(|s| serde_json::from_str::<BubbleSettings>(&s).ok())
+    let mut cfg = bubble_settings_path()
+        .and_then(|path| {
+            let raw = std::fs::read_to_string(&path).ok()?;
+            match serde_json::from_str::<BubbleSettings>(&raw) {
+                Ok(parsed) => Some(parsed),
+                Err(e) => {
+                    warn!(path = %path.display(), error = %e, "failed to parse bubbles.json; using defaults");
+                    None
+                }
+            }
+        })
         .unwrap_or_default();
     sanitize_bubble_settings(&mut cfg);
     cfg
 }
 
 pub fn save_bubble_settings_sync(settings: &BubbleSettings) {
-    let path = bubble_settings_path();
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
+    let Some(path) = bubble_settings_path() else {
+        return;
+    };
     let mut clean = settings.clone();
     sanitize_bubble_settings(&mut clean);
-    if let Ok(json) = serde_json::to_string_pretty(&clean) {
-        let _ = std::fs::write(path, json);
+    if let Ok(json) = serde_json::to_string_pretty(&clean)
+        && let Err(e) = write_private_atomic(&path, json.as_bytes())
+    {
+        warn!(path = %path.display(), error = %e, "failed to save bubbles.json");
     }
 }
 
-pub(super) fn sanitize_bubble_settings(cfg: &mut BubbleSettings) {
+pub(crate) fn sanitize_bubble_settings(cfg: &mut BubbleSettings) {
     let mut seen = HashSet::new();
     cfg.pinned_rooms
         .retain(|r| !r.is_empty() && seen.insert(r.clone()));
@@ -135,7 +145,6 @@ pub enum BubblePeekKind {
     Location,
     Poll,
     Sticker,
-    Reaction { emoji: String },
 }
 
 #[derive(Debug, Clone)]
@@ -405,6 +414,7 @@ pub struct BubbleManager {
     pub last_rail_rect: Option<[f32; 4]>,
     pub last_card_rect: Option<[f32; 4]>,
     pub last_card_outside: Option<rune::OutsideArea>,
+    pub rail_caps: OverlayCapabilities,
     pub matrix_prefs_applied: bool,
     pub rail_handle: Option<OverlayHandle<BubbleRailState>>,
     pub card_handle: Option<OverlayHandle<BubbleCardState>>,
@@ -441,6 +451,7 @@ impl Default for BubbleManager {
             last_rail_rect: None,
             last_card_rect: None,
             last_card_outside: None,
+            rail_caps: OverlayCapabilities::default(),
             matrix_prefs_applied: false,
             rail_handle: None,
             card_handle: None,
@@ -453,8 +464,15 @@ impl BubbleManager {
         self.settings.pinned_rooms.iter().any(|r| r == room_id)
     }
 
+    /// True when the compositor/platform cannot position or pass clicks through overlays
+    /// (e.g. plain Wayland toplevel fallback on compositors without `zwlr_layer_shell_v1`).
+    pub fn overlays_unsupported(&self) -> bool {
+        self.rail_caps.placement == OverlaySupport::Unsupported
+            || self.rail_caps.click_through == OverlaySupport::Unsupported
+    }
+
     pub fn should_show_rail(&self, main_window_focused: bool) -> bool {
-        if self.settings.pinned_rooms.is_empty() {
+        if self.settings.pinned_rooms.is_empty() || self.overlays_unsupported() {
             return false;
         }
         if !self.settings.auto_hide_when_focused || !main_window_focused {

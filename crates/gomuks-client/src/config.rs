@@ -91,7 +91,13 @@ impl GomuksConfig {
         let Ok(raw) = std::fs::read_to_string(&path) else {
             return Self::default();
         };
-        toml::from_str(&raw).unwrap_or_default()
+        match toml::from_str(&raw) {
+            Ok(cfg) => cfg,
+            Err(e) => {
+                tracing::warn!(path = %path.display(), error = %e, "failed to parse config.toml; using defaults");
+                Self::default()
+            }
+        }
     }
 
     pub fn ws_base_url(&self) -> String {

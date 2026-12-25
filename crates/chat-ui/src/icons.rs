@@ -553,6 +553,16 @@ pub fn menu_divider(pal: &Palette) -> El {
         .fill(pal.border_subtle)
 }
 
+/// Maps a detected `BridgeKind` to its canonical brand vector icon.
+pub fn bridge_icon(bridge: &chat_state::BridgeKind) -> &'static Icon {
+    match bridge {
+        chat_state::BridgeKind::WhatsApp => &BRAND_WHATSAPP,
+        chat_state::BridgeKind::Telegram => &BRAND_TELEGRAM,
+        chat_state::BridgeKind::Signal => &BRAND_SIGNAL,
+        _ => &BRAND_BRIDGE,
+    }
+}
+
 /// Crisp 16×16 vector checkbox for folder/space pickers.
 pub fn checkbox(checked: bool, pal: &Palette) -> El {
     let mut box_el = el()

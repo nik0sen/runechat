@@ -82,7 +82,6 @@ pub(super) async fn hydrate_room(client: &GomuksClient, handle: &AppHandle<UiSta
     );
     let rid = room_id.to_owned();
     let (mark_tx, mark_rx) = tokio::sync::oneshot::channel::<Option<(String, bool, bool)>>();
-    let mark_tx_slot = std::sync::Mutex::new(Some(mark_tx));
     handle.update(move |st, tx| {
         let mut updated = false;
         if let Ok(events) = state_res {
@@ -145,9 +144,7 @@ pub(super) async fn hydrate_room(client: &GomuksClient, handle: &AppHandle<UiSta
                 st.sync_bubble_overlays(false);
             }
         }
-        if let Some(tx_ch) = mark_tx_slot.lock().ok().and_then(|mut g| g.take()) {
-            let _ = tx_ch.send(pending);
-        }
+        let _ = mark_tx.send(pending);
     });
     if let Ok(Some((eid, clear_mu, clear_famedly))) = mark_rx.await {
         send_mark_read_all(client, handle, room_id, Some(eid), clear_mu, clear_famedly).await;

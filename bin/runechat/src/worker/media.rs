@@ -103,19 +103,23 @@ pub(super) async fn handle_media_action(
                     .collect();
                 let out_path = gomuks_client::GomuksConfig::private_temp_dir()
                     .join(format!("open-{safe_name}"));
-                if tokio::fs::write(&out_path, bytes).await.is_ok() {
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        let _ = tokio::fs::set_permissions(
-                            &out_path,
-                            std::fs::Permissions::from_mode(0o600),
-                        )
-                        .await;
-                    }
-                    let _ = tokio::process::Command::new("xdg-open")
-                        .arg(&out_path)
-                        .spawn();
+                if let Err(e) = tokio::fs::write(&out_path, bytes).await {
+                    let msg = format!("Could not write temporary file: {e}");
+                    handle.update(move |st, tx| st.set_toast_tx(msg, tx));
+                    return;
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = tokio::fs::set_permissions(
+                        &out_path,
+                        std::fs::Permissions::from_mode(0o600),
+                    )
+                    .await;
+                }
+                if let Err(e) = spawn_external_open(out_path.as_os_str()) {
+                    let msg = format!("Could not open file externally: {e}");
+                    handle.update(move |st, tx| st.set_toast_tx(msg, tx));
                 }
             }
             Err(e) => {
@@ -343,10 +347,39 @@ pub(super) async fn handle_media_action(
                 || url.starts_with("http://")
                 || url.starts_with("mailto:") =>
         {
-            let _ = tokio::process::Command::new("xdg-open").arg(&url).spawn();
+            if let Err(e) = spawn_external_open(std::ffi::OsStr::new(&url)) {
+                let msg = format!("Could not open link: {e}");
+                handle.update(move |st, tx| st.set_toast_tx(msg, tx));
+            }
         }
         _ => {}
     }
+}
+
+fn spawn_external_open(target: &std::ffi::OsStr) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = tokio::process::Command::new("open");
+        c.arg(target);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = tokio::process::Command::new("cmd");
+        c.args(["/C", "start", ""]).arg(target);
+        c
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let mut cmd = {
+        let mut c = tokio::process::Command::new("xdg-open");
+        c.arg(target);
+        c
+    };
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
 }
 
 fn infer_video_extension(filename: &str, mimetype: Option<&str>) -> &'static str {

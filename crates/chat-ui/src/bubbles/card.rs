@@ -1,27 +1,24 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.1
 // Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 
-use chat_state::BridgeKind;
 use rune::tok::motion;
 use rune::{
-    ClipboardContent, Color, Cursor, Cx, El, Key, KeyEvent, MotionIntent, OverlaySupport,
-    PointerButton, Transition, Tx, Vec2, auto_grow, col, el,
-    row, text, text_input,
+    ClipboardContent, Color, Cursor, Cx, El, Key, KeyEvent, MotionIntent, PointerButton,
+    Transition, Tx, Vec2, auto_grow, col, el, row, text, text_input,
 };
 use rune_kit::Kit;
 
-use super::rail::build_overlay_avatar;
+use super::card_menu::build_context_menu;
+use super::card_messages::build_card_timeline;
 use super::{
-    CARD_HEIGHT, CARD_SHADOW_BLEED, CARD_WIDTH, BubbleCardMode,
-    BubbleCardState, BubbleChatSnapshot, BubbleEdge,
+    CARD_HEIGHT, CARD_SHADOW_BLEED, CARD_WIDTH, BubbleCardMode, BubbleCardState,
+    BubbleChatSnapshot, BubbleEdge,
 };
 use crate::icons::{self, ui_icon};
+use crate::sidebar::build_avatar_from_image;
 use crate::theme::{Palette, glass_panel, ui_style};
 
 const QUICK_EMOJIS: &[&str] = &["👍", "❤️", "😂", "🔥", "🎉", "👀", "🙏", "✨"];
-
-use super::card_menu::build_context_menu;
-use super::card_messages::build_card_timeline;
 
 /// Collapses the expanded PiP card or context menu on `Esc` (or clears reply target first).
 pub(super) fn card_on_key(s: &mut BubbleCardState, ev: &KeyEvent, _tx: &mut Tx) -> bool {
@@ -76,10 +73,6 @@ pub(super) fn card_on_focus(s: &mut BubbleCardState, focused: bool, _tx: &mut Tx
     s.was_focused = focused;
 
     let is_pinned = matches!(s.mode, BubbleCardMode::Chat(ref c) if c.pinned_open);
-    let outside_supported = s
-        .self_handle
-        .as_ref()
-        .is_some_and(|h| h.capabilities().outside == OverlaySupport::Supported);
 
     if let Some(ref main) = s.main_handle {
         main.update_if(move |st, _| {
@@ -105,8 +98,7 @@ pub(super) fn card_on_focus(s: &mut BubbleCardState, focused: bool, _tx: &mut Tx
     if !focused
         && had_focus
         && !is_pinned
-        && (!outside_supported
-            || matches!(s.mode, BubbleCardMode::Chat(_) | BubbleCardMode::Menu(_)))
+        && matches!(s.mode, BubbleCardMode::Chat(_) | BubbleCardMode::Menu(_))
         && let Some(ref main) = s.main_handle
     {
         main.update(|st, _| st.collapse_bubble_card());
@@ -114,31 +106,35 @@ pub(super) fn card_on_focus(s: &mut BubbleCardState, focused: bool, _tx: &mut Tx
 }
 
 /// Requests an XDG activation token from this overlay BEFORE hiding it so Wayland/macOS/Windows
-/// raise RuneChat, and also emits `UiAction::FocusMainWindow` so compositors with
-/// `focus_on_activate = false` or special scratchpad workspaces (e.g. Hyprland) reliably reveal
-/// and focus the main window on `room_id`.
+/// raise RuneChat, and collapses the PiP card inside the activation callback so token issuance
+/// never races surface hide/destroy on strict Wayland compositors. Also emits
+/// `UiAction::FocusMainWindow` for compositors with `focus_on_activate = false` or scratchpads.
 pub(super) fn jump_to_main_window(s: &BubbleCardState, room_id: String) {
     let Some(main) = s.main_handle.clone() else {
         return;
     };
-    let rid_sel = room_id.clone();
     if let Some(ref card) = s.self_handle {
-        let main_act = main.clone();
+        let main_cb = main.clone();
         card.activation_token(move |token| {
             if let Some(tok) = token {
-                main_act.activate(tok);
+                main_cb.activate(tok);
             } else {
-                main_act.open();
+                main_cb.open();
             }
+            main_cb.update(move |st, tx| {
+                st.collapse_bubble_card();
+                st.select_room(&room_id, tx);
+                st.emit(crate::state::UiAction::FocusMainWindow);
+            });
         });
     } else {
         main.open();
+        main.update(move |st, tx| {
+            st.collapse_bubble_card();
+            st.select_room(&room_id, tx);
+            st.emit(crate::state::UiAction::FocusMainWindow);
+        });
     }
-    main.update(move |st, tx| {
-        st.collapse_bubble_card();
-        st.select_room(&rid_sel, tx);
-        st.emit(crate::state::UiAction::FocusMainWindow);
-    });
 }
 
 pub(super) fn card_view(s: &BubbleCardState, _cx: &mut Cx<BubbleCardState>) -> El {
@@ -207,7 +203,7 @@ fn build_mini_chat(
 }
 
 fn build_card_header(chat: &BubbleChatSnapshot, is_right: bool, pal: &Palette) -> El {
-    let base_av = build_overlay_avatar(
+    let base_av = build_avatar_from_image(
         chat.avatar.as_ref(),
         &chat.clean_name,
         &chat.room_id,
@@ -216,12 +212,7 @@ fn build_card_header(chat: &BubbleChatSnapshot, is_right: bool, pal: &Palette) -
     );
     let avatar = if let Some(ref bridge) = chat.bridge {
         let bc = pal.bridge_account_color(bridge, chat.bridge_account.as_ref());
-        let brand_ic = match bridge {
-            BridgeKind::WhatsApp => &icons::BRAND_WHATSAPP,
-            BridgeKind::Telegram => &icons::BRAND_TELEGRAM,
-            BridgeKind::Signal => &icons::BRAND_SIGNAL,
-            _ => &icons::BRAND_BRIDGE,
-        };
+        let brand_ic = icons::bridge_icon(bridge);
         el().size(30.0, 30.0)
             .min_w(30.0)
             .min_h(30.0)
@@ -482,6 +473,9 @@ fn build_card_composer(
                     .cursor(Cursor::Pointer)
                     .on_press(move |cs: &mut BubbleCardState, tx: &mut Tx| {
                         cs.composer_edit.text.push_str(emo);
+                        let end = cs.composer_edit.text.len();
+                        cs.composer_edit.anchor = end;
+                        cs.composer_edit.focus = end;
                         let new_txt = cs.composer_edit.text.clone();
                         tx.focus("bubble-composer", false);
                         if let Some(ref main) = cs.main_handle {
@@ -661,6 +655,4 @@ fn build_card_composer(
 
     footer.child(input_pill)
 }
-
-// ─── Mode B: Bubble Context Menu (228 × 258 pt) ───────────────────────────────
 

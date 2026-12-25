@@ -14,18 +14,18 @@ use crate::theme::{
 };
 
 
-pub fn build_avatar(
-    s: &UiState,
-    mxc: Option<&str>,
+/// Renders a circular contact/room avatar directly from an optional pre-resolved `rune::Image`
+/// (shared by both the main window and floating overlay snapshots).
+pub fn build_avatar_from_image(
+    img: Option<&rune::Image>,
     name: &str,
     seed: &str,
     size: f32,
     pal: &Palette,
 ) -> El {
     let r = size * 0.5;
-    if let Some(m) = mxc
-        && let Some(img) = s.loaded_images.get(&UiState::media_cache_key(m, true))
-        && img.error().is_none()
+    if let Some(im) = img
+        && im.error().is_none()
     {
         return el()
             .size(size, size)
@@ -36,7 +36,7 @@ pub fn build_avatar(
             .radius(r)
             .clip_corners([r; 4])
             .fill(pal.bg_mid)
-            .pixels_fit(img.pixels(), SurfaceFit::Fill);
+            .pixels_fit(im.pixels(), SurfaceFit::Fill);
     }
 
     let bg = pal.sender_color(seed);
@@ -54,4 +54,16 @@ pub fn build_avatar(
                 .font(ui_style((size * 0.36).max(8.5), 700.0))
                 .color(bg),
         )
+}
+
+pub fn build_avatar(
+    s: &UiState,
+    mxc: Option<&str>,
+    name: &str,
+    seed: &str,
+    size: f32,
+    pal: &Palette,
+) -> El {
+    let img = mxc.and_then(|m| s.loaded_images.get(&UiState::media_cache_key(m, true)));
+    build_avatar_from_image(img, name, seed, size, pal)
 }

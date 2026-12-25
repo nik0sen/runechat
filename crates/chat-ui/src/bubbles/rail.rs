@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.1
 // Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 
-use chat_state::{BridgeKind, initials_for};
 use rune::tok::motion;
 use rune::{
     Color, Cursor, Cycle, Cx, Display, DisplayEvent, DotCycle, DotCycleDot, Drag, El,
-    OverlayPlacement, Phase, SurfaceFit, Transition, Tx, col, el, row, text,
+    OverlayPlacement, Phase, Transition, Tx, col, el, row, text,
 };
 
 use super::peek::{build_overflow_slot, build_peek_pill};
@@ -15,7 +14,7 @@ use super::{
     compute_rail_pos, effective_side_from_x, rail_stack_height,
 };
 use crate::icons::{self, ui_icon};
-use crate::sidebar::format_badge_count;
+use crate::sidebar::{build_avatar_from_image, format_badge_count};
 use crate::theme::{Palette, glass_panel, mono_style, ui_style};
 
 const TYPING_STOPS_0: &[(f32, f32)] = &[(0.0, 1.0), (0.35, 0.3), (0.7, 0.3), (1.0, 1.0)];
@@ -243,7 +242,7 @@ fn build_bubble_slot(
     let unread_color = if has_highlight { pal.red } else { pal.accent };
 
     // 46pt circular avatar inside a 50pt dual-contrast collar.
-    let avatar_el = build_overlay_avatar(
+    let avatar_el = build_avatar_from_image(
         item.avatar.as_ref(),
         &item.clean_name,
         &item.room_id,
@@ -445,12 +444,7 @@ fn build_bubble_slot(
     // Quadrant 1 (Bottom-Right): Bridge account brand badge
     if let Some(ref bridge) = item.bridge {
         let bc = pal.bridge_account_color(bridge, item.bridge_account.as_ref());
-        let brand_ic = match bridge {
-            BridgeKind::WhatsApp => &icons::BRAND_WHATSAPP,
-            BridgeKind::Telegram => &icons::BRAND_TELEGRAM,
-            BridgeKind::Signal => &icons::BRAND_SIGNAL,
-            _ => &icons::BRAND_BRIDGE,
-        };
+        let brand_ic = icons::bridge_icon(bridge);
         bubble_box = bubble_box.child(
             el().pin(None, None, Some(1.0), Some(1.0))
                 .size(17.0, 17.0)
@@ -606,44 +600,4 @@ fn build_bubble_slot(
     }
 
     slot_row
-}
-
-
-pub(super) fn build_overlay_avatar(
-    img: Option<&rune::Image>,
-    name: &str,
-    seed: &str,
-    size: f32,
-    pal: &Palette,
-) -> El {
-    let r = size * 0.5;
-    if let Some(im) = img
-        && im.error().is_none()
-    {
-        return el()
-            .size(size, size)
-            .min_w(size)
-            .min_h(size)
-            .max_w(size)
-            .max_h(size)
-            .radius(r)
-            .clip_corners([r; 4])
-            .fill(pal.bg_mid)
-            .pixels_fit(im.pixels(), SurfaceFit::Fill);
-    }
-    let bg = pal.sender_color(seed);
-    el().size(size, size)
-        .min_w(size)
-        .min_h(size)
-        .max_w(size)
-        .max_h(size)
-        .center()
-        .radius(r)
-        .fill(pal.tint(bg, 0.22))
-        .border(1.0, pal.tint(bg, 0.45))
-        .child(
-            text(initials_for(name))
-                .font(ui_style((size * 0.36).max(8.5), 700.0))
-                .color(bg),
-        )
 }

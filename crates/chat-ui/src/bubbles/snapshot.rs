@@ -127,19 +127,15 @@ impl UiState {
             let Some(room) = self.chat.rooms.get(rid) else {
                 return BubbleCardMode::Hidden;
             };
-            let bridge_acc = self.chat.bridge_account_for_room(rid);
-            let effective_bridge = room
-                .bridge
-                .as_ref()
-                .or_else(|| bridge_acc.as_ref().map(|(b, _)| b));
-            let clean_name = strip_bridge_suffix(&room.display_name(), effective_bridge).to_owned();
+            let (effective_bridge, bridge_acc) = self.chat.effective_bridge_for_room(rid);
+            let clean_name = strip_bridge_suffix(&room.display_name(), effective_bridge.as_ref()).to_owned();
             let is_dm = room.meta.dm_partner().is_some();
             let kind_label = match effective_bridge {
-                Some(b) => {
+                Some(ref b) => {
                     let acc = bridge_acc
                         .as_ref()
-                        .filter(|(bk, a)| bk == b && a.account_count > 1)
-                        .map(|(_, a)| format!(" · {}", a.label))
+                        .filter(|a| a.account_count > 1)
+                        .map(|a| format!(" · {}", a.label))
                         .unwrap_or_default();
                     format!("{}{} · {}", b.label(), acc, if is_dm { "Direct" } else { "Group" })
                 }
@@ -170,16 +166,7 @@ impl UiState {
             return BubbleCardMode::Hidden;
         };
 
-        let bridge_acc = self.chat.bridge_account_for_room(rid);
-        let effective_bridge = room
-            .bridge
-            .as_ref()
-            .or_else(|| bridge_acc.as_ref().map(|(b, _)| b))
-            .cloned();
-        let account = bridge_acc
-            .as_ref()
-            .filter(|(b, _)| effective_bridge.as_ref() == Some(b))
-            .map(|(_, a)| a.clone());
+        let (effective_bridge, account) = self.chat.effective_bridge_for_room(rid);
         let clean_name = strip_bridge_suffix(&room.display_name(), effective_bridge.as_ref()).to_owned();
         let is_group = room.meta.dm_partner().is_none();
         let member_count = room

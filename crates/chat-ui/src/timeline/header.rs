@@ -50,16 +50,9 @@ pub(super) fn build_room_header(s: &UiState, room: &chat_state::RoomState, pal: 
         title_row = title_row.child(ui_icon(&icons::STAR_FILLED, 12.0, pal.yellow));
     }
 
-    let room_bridge_acc = s.chat.bridge_account_for_room(&room.meta.room_id);
-    let effective_bridge = room
-        .bridge
-        .as_ref()
-        .or_else(|| room_bridge_acc.as_ref().map(|(b, _)| b));
-    if let Some(bridge) = effective_bridge {
-        let acc = room_bridge_acc
-            .as_ref()
-            .filter(|(b, _)| b == bridge)
-            .map(|(_, a)| a);
+    let (effective_bridge, room_bridge_acc) = s.chat.effective_bridge_for_room(&room.meta.room_id);
+    if let Some(ref bridge) = effective_bridge {
+        let acc = room_bridge_acc.as_ref();
         let bc = pal.bridge_account_color(bridge, acc);
         let badge_text = match acc.filter(|a| a.account_count > 1) {
             Some(a) => format!("{} · {}", bridge.label(), a.label),

@@ -28,6 +28,7 @@ pub struct AudioEngine {
     inner: Arc<Mutex<Option<ActiveTrack>>>,
     speed: Arc<Mutex<f32>>,
     ticker_gen: Arc<AtomicU64>,
+    play_gen: Arc<AtomicU64>,
 }
 
 impl AudioEngine {
@@ -36,6 +37,7 @@ impl AudioEngine {
             inner: Arc::new(Mutex::new(None)),
             speed: Arc::new(Mutex::new(1.0)),
             ticker_gen: Arc::new(AtomicU64::new(0)),
+            play_gen: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -84,6 +86,7 @@ impl AudioEngine {
             if let Some(active) = guard.as_ref()
                 && active.event_id == event_id
             {
+                self.play_gen.fetch_add(1, Ordering::AcqRel);
                 if active.player.is_playing() {
                     active.player.pause();
                     let pos_ms = frame_to_ms(active.player.frame_position(), active.sample_rate);
@@ -112,8 +115,9 @@ impl AudioEngine {
             }
         }
 
-        // Stop any previous track before loading the new one
+        // Stop any previous track & invalidate in-flight async loads before loading the new one
         self.stop_internal();
+        let my_gen = self.play_gen.fetch_add(1, Ordering::AcqRel) + 1;
 
         let eid_loading = event_id.clone();
         let spd = self.current_speed();
@@ -147,6 +151,9 @@ impl AudioEngine {
                     return;
                 }
             };
+            if engine.play_gen.load(Ordering::Acquire) != my_gen {
+                return;
+            }
 
             let hint = guess_audio_ext(mimetype.as_deref(), filename.as_deref());
             let decoded = tokio::task::spawn_blocking(move || {
@@ -155,6 +162,10 @@ impl AudioEngine {
                 Ok::<_, rune::AudioClipError>((clip, bars, rms_env))
             })
             .await;
+
+            if engine.play_gen.load(Ordering::Acquire) != my_gen {
+                return;
+            }
 
             let (clip, waveform_bars, rms_envelope) = match decoded {
                 Ok(Ok(res)) => res,
@@ -198,10 +209,17 @@ impl AudioEngine {
             };
 
             let rate = engine.current_speed();
-            player.set_rate(rate);
-            player.play();
             {
                 let mut guard = engine.inner.lock().unwrap_or_else(|e| e.into_inner());
+                if engine.play_gen.load(Ordering::Acquire) != my_gen {
+                    player.stop();
+                    return;
+                }
+                if let Some(prev) = guard.take() {
+                    prev.player.stop();
+                }
+                player.set_rate(rate);
+                player.play();
                 *guard = Some(ActiveTrack {
                     event_id: event_id.clone(),
                     player,
@@ -274,6 +292,7 @@ impl AudioEngine {
     }
 
     fn stop_internal(&self) {
+        self.play_gen.fetch_add(1, Ordering::AcqRel);
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(prev) = guard.take() {
             prev.player.stop();
@@ -414,10 +433,15 @@ impl VoiceRecorder {
         {
             Ok(c) => c,
             Err(e) => {
-                let msg = format!("Could not start mic recording (pw-record): {e}");
-                handle.update(move |st, _| {
+                let msg = if e.kind() == std::io::ErrorKind::NotFound {
+                    "Voice recording requires PipeWire (pw-record not found)".to_owned()
+                } else {
+                    format!("Could not start mic recording (pw-record): {e}")
+                };
+                handle.update(move |st, tx| {
                     st.voice_rec.active = false;
-                    st.voice_rec.error = Some(msg);
+                    st.voice_rec.error = Some(msg.clone());
+                    st.set_toast_tx(msg, tx);
                 });
                 return;
             }
@@ -530,14 +554,24 @@ impl VoiceRecorder {
 
         let _ = tokio::fs::remove_file(&r.wav_path).await;
 
-        let ok = conv.is_ok_and(|s| s.success());
-        if !ok {
-            let _ = tokio::fs::remove_file(&ogg_path).await;
-            handle.update(|st, tx| {
-                st.voice_rec.encoding = false;
-                st.set_toast_tx("Failed to encode voice note (ffmpeg)", tx);
-            });
-            return;
+        match conv {
+            Ok(s) if s.success() => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let _ = tokio::fs::remove_file(&ogg_path).await;
+                handle.update(|st, tx| {
+                    st.voice_rec.encoding = false;
+                    st.set_toast_tx("Voice encoding requires ffmpeg (not found in PATH)", tx);
+                });
+                return;
+            }
+            _ => {
+                let _ = tokio::fs::remove_file(&ogg_path).await;
+                handle.update(|st, tx| {
+                    st.voice_rec.encoding = false;
+                    st.set_toast_tx("Failed to encode voice note (ffmpeg)", tx);
+                });
+                return;
+            }
         }
 
         let bytes = match tokio::fs::read(&ogg_path).await {

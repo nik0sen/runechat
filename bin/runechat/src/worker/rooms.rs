@@ -410,18 +410,36 @@ pub(super) async fn handle_room_action(
                 });
             }
         }
-        UiAction::PauseSync => {
-            let _ = client.pause_sync().await;
-            handle.update(|st, tx| st.set_toast_tx("Sync paused", tx));
-        }
-        UiAction::ResumeSync => {
-            let _ = client.resume_sync().await;
-            handle.update(|st, tx| st.set_toast_tx("Sync resumed", tx));
-        }
-        UiAction::ResetNetwork => {
-            let _ = client.reset_network_connections().await;
-            handle.update(|st, tx| st.set_toast_tx("Network connections reset", tx));
-        }
+        UiAction::PauseSync => match client.pause_sync().await {
+            Ok(()) => {
+                handle.update(|st, tx| st.set_toast_tx("Sync paused", tx));
+            }
+            Err(e) => {
+                warn!("pause_sync failed: {e}");
+                let msg = format!("Failed to pause sync: {e}");
+                handle.update(move |st, tx| st.set_toast_tx(msg, tx));
+            }
+        },
+        UiAction::ResumeSync => match client.resume_sync().await {
+            Ok(()) => {
+                handle.update(|st, tx| st.set_toast_tx("Sync resumed", tx));
+            }
+            Err(e) => {
+                warn!("resume_sync failed: {e}");
+                let msg = format!("Failed to resume sync: {e}");
+                handle.update(move |st, tx| st.set_toast_tx(msg, tx));
+            }
+        },
+        UiAction::ResetNetwork => match client.reset_network_connections().await {
+            Ok(()) => {
+                handle.update(|st, tx| st.set_toast_tx("Network connections reset", tx));
+            }
+            Err(e) => {
+                warn!("reset_network_connections failed: {e}");
+                let msg = format!("Network reset failed: {e}");
+                handle.update(move |st, tx| st.set_toast_tx(msg, tx));
+            }
+        },
         _ => {}
     }
 }

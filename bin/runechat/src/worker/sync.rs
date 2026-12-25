@@ -25,6 +25,7 @@ struct PendingMarkRead {
 }
 
 struct SyncPostBatch {
+    clear_state: bool,
     alerts: Vec<NotificationAlert>,
     dismissed: Vec<String>,
     auto_mark: Option<PendingMarkRead>,
@@ -42,6 +43,9 @@ pub(super) async fn run_server_event_bridge(
     tokio::spawn(async move {
         let mut loaded_rooms_once: HashSet<String> = HashSet::new();
         while let Some(post) = post_rx.recv().await {
+            if post.clear_state {
+                loaded_rooms_once.clear();
+            }
             for rid in post.dismissed {
                 rune_notify::remove_group(&rid);
             }
@@ -88,6 +92,7 @@ pub(super) async fn run_server_event_bridge(
         let post_tx = post_tx.clone();
         handle.update_if(move |st, tx| {
             let mut changed = false;
+            let mut batch_clear_state = false;
             let mut needs_media_scan = false;
             let mut appended_active = false;
             let active_before = st.chat.selected_room_id.clone();
@@ -129,6 +134,9 @@ pub(super) async fn run_server_event_bridge(
                         changed = true;
                     }
                     ServerEvent::SyncComplete(sync) => {
+                        if sync.clear_state {
+                            batch_clear_state = true;
+                        }
                         let is_live_sync = !sync.clear_state && !sync.catchup;
                         let sync_appended_active = active_before.as_deref().is_some_and(|rid| {
                             sync.rooms
@@ -244,12 +252,14 @@ pub(super) async fn run_server_event_bridge(
                 alerts_out.retain(|a| !st.should_suppress_os_notification(&a.room_id));
                 st.sync_bubble_overlays(!live_bubble_rooms.is_empty());
             }
-            if !alerts_out.is_empty()
+            if batch_clear_state
+                || !alerts_out.is_empty()
                 || !dismissed_out.is_empty()
                 || auto_mark.is_some()
                 || hydrate_rid.is_some()
             {
                 let _ = post_tx.send(SyncPostBatch {
+                    clear_state: batch_clear_state,
                     alerts: alerts_out,
                     dismissed: dismissed_out,
                     auto_mark,

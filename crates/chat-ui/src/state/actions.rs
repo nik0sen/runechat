@@ -190,7 +190,7 @@ pub enum UiAction {
     },
     PauseSync,
     ResumeSync,
-    ResetNetwork,
+    ResetNetwork { silent: bool },
     RequestMedia {
         cache_key: String,
         mxc: String,

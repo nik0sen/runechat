@@ -430,14 +430,18 @@ pub(super) async fn handle_room_action(
                 handle.update(move |st, tx| st.set_toast_tx(msg, tx));
             }
         },
-        UiAction::ResetNetwork => match client.reset_network_connections().await {
+        UiAction::ResetNetwork { silent } => match client.reset_network_connections().await {
             Ok(()) => {
-                handle.update(|st, tx| st.set_toast_tx("Network connections reset", tx));
+                if !silent {
+                    handle.update(|st, tx| st.set_toast_tx("Network connections reset", tx));
+                }
             }
             Err(e) => {
                 warn!("reset_network_connections failed: {e}");
-                let msg = format!("Network reset failed: {e}");
-                handle.update(move |st, tx| st.set_toast_tx(msg, tx));
+                if !silent {
+                    let msg = format!("Network reset failed: {e}");
+                    handle.update(move |st, tx| st.set_toast_tx(msg, tx));
+                }
             }
         },
         _ => {}

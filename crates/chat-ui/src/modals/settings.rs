@@ -128,7 +128,7 @@ pub(super) fn build_settings(
                             st.emit(UiAction::PauseSync)
                         }))
                         .child(action_pill("Reset Network", pal.blue, pal, |st| {
-                            st.emit(UiAction::ResetNetwork)
+                            st.emit(UiAction::ResetNetwork { silent: false })
                         }))
                         .child(spacer())
                         .child(action_pill("Log Out", pal.red, pal, |st| {

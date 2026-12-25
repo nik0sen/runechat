@@ -239,7 +239,7 @@ pub(super) async fn handle_action(
         | UiAction::SetDisplayName { .. }
         | UiAction::PauseSync
         | UiAction::ResumeSync
-        | UiAction::ResetNetwork => {
+        | UiAction::ResetNetwork { .. } => {
             rooms::handle_room_action(action, client, handle).await;
         }
         UiAction::SendMessage { .. }

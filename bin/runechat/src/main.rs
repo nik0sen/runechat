@@ -12,7 +12,7 @@ use chat_ui::{
     BubbleCardState, BubbleRailState, ThemeConfig, UiAction, UiState, build_card_overlay_spec,
     build_rail_overlay_spec, handle_global_key, handle_key_capture, load_bubble_settings, view,
 };
-use gomuks_client::GomuksConfig;
+use gomuks_client::{ConnectionStatus, GomuksConfig};
 use rune::{
     App, AppSpec, ColorScheme, GpuBudget, ImageCache, ImageLimits, NetworkStatus, Tx, Waker,
 };
@@ -92,8 +92,8 @@ fn main() {
             }
         })
         .on_network_change(|st: &mut UiState, status: NetworkStatus, tx: &mut Tx| {
-            if status.online {
-                st.emit(UiAction::ResetNetwork);
+            if status.online && matches!(st.chat.connection, ConnectionStatus::Connected) {
+                st.emit(UiAction::ResetNetwork { silent: true });
             }
             tx.live_only();
         })

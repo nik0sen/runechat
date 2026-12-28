@@ -6,6 +6,14 @@
 
 No Electron. No WebView. No idle GPU burn. `gomuks` owns the Matrix sync loop, SQLite cache, and E2EE state in Go; RuneChat renders a crisp Vulkan/Wayland UI with spring motion, custom WGSL shaders, and full Element & `mautrix` bridge ergonomics.
 
+[![RuneChat — Native Wayland Matrix Client](assets/showcase-hero.png)](assets/runechat-showcase.mp4)
+
+<p align="center">
+  <a href="assets/runechat-showcase.mp4"><strong>▶ Watch the 25s 1080p60 Showcase Video (MP4)</strong></a>
+</p>
+
+![RuneChat — Floating Contact Bubbles (PiP Chat Heads) over Hyprland](assets/showcase-bubbles.png)
+
 ## Highlights
 
 - **Native GPU UI & Zero Idle Burn** — Built on `anomalyco/rune` (Wayland + Vulkan) with memoized views, virtualized timelines/sidebars, animated GIF pausing when unfocused, and `#![forbid(unsafe_code)]` across the entire workspace.

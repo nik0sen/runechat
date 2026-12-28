@@ -25,9 +25,9 @@ use rune_kit::{Kit, ScrollBar};
 
 use crate::icons::{self, icon_btn, ui_icon};
 use crate::state::{
-    ActiveModal, NewChatTab, OrganizeTab, RightDrawerTab, SIDEBAR_COLLAPSE_DRAG_THRESHOLD,
-    SIDEBAR_COMPACT_THRESHOLD, SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN,
-    UiAction, UiState,
+    ActiveModal, DRAWER_WIDTH, NewChatTab, OrganizeTab, RightDrawerTab,
+    SIDEBAR_COLLAPSE_DRAG_THRESHOLD, SIDEBAR_COMPACT_THRESHOLD, SIDEBAR_WIDTH_DEFAULT,
+    SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, UiAction, UiState,
 };
 use crate::theme::{
     Palette, TYPE_BADGE, TYPE_META, TYPE_ROOM, TYPE_TITLE, mono_style, ui_style,
@@ -450,7 +450,7 @@ pub fn build_room_sidebar(s: &UiState, pal: &Palette, kit: &Kit) -> El {
 /// double-click reset, hover glow, and a live width pill while dragging.
 pub fn build_sidebar_resize_handle(s: &UiState, pal: &Palette, win_w: f32) -> El {
     let drawer_reserve = if s.right_drawer != RightDrawerTab::None && (win_w == 0.0 || win_w >= 640.0) {
-        320.0
+        DRAWER_WIDTH
     } else {
         0.0
     };

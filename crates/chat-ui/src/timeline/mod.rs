@@ -17,7 +17,7 @@ use self::row::build_message_row_opts;
 
 use std::rc::Rc;
 
-use chat_state::{MessageKind, strip_bridge_suffix};
+use chat_state::{MessageKind, TimelineMessage, strip_bridge_suffix};
 use rune::{
     BackdropBlur, Color, El, GrowthSpec,
     PlayerState, ScrollFade, ScrollSpec, Shadow, Transition, Tx,
@@ -27,11 +27,168 @@ use rune_kit::{Kit, ScrollBar, Spinner};
 
 use crate::icons::{self, ui_icon};
 use crate::state::{
-    RightDrawerTab, RoomInfoSection, UiState,
+    DRAWER_WIDTH, RightDrawerTab, RoomInfoSection, UiState,
 };
 use crate::theme::{
-    Palette, TYPE_META, TYPE_SUB, ui_style,
+    Palette, TYPE_CAPTION, TYPE_SUB, ui_style,
 };
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct MessageRowMemoKey {
+    revision: u64,
+    theme_ver: u64,
+    row_flags: u32,
+    media_state: u8,
+    lp_mask: u8,
+    rr_mask: u8,
+    copied_hash: u64,
+    audio_tick: (bool, bool, bool, bool, bool, u32, bool),
+    video_state: u16,
+}
+
+/// Shared memo-invalidation key for a timeline message row (used by both the main
+/// chat timeline and the thread side panel so audio/video/media/copy/receipt updates stay in sync).
+pub(crate) fn message_row_memo_key(
+    st: &UiState,
+    msg: &TimelineMessage,
+    theme_ver: u64,
+    compact: bool,
+    narrow_chat: bool,
+    is_highlighted: bool,
+) -> MessageRowMemoKey {
+    let is_audio_msg = matches!(msg.kind, MessageKind::Audio);
+    let is_audio_active =
+        is_audio_msg && st.audio.active_event_id.as_deref() == Some(msg.event_id.as_str());
+    let is_audio_hover =
+        is_audio_msg && st.audio_hover_event_id.as_deref() == Some(msg.event_id.as_str());
+    let has_decoded_wave = is_audio_msg && st.audio_waveforms.contains_key(&msg.event_id);
+    let audio_speed_10 = (st.audio.speed * 10.0).round() as u32;
+    let audio_tick = if is_audio_active {
+        (
+            true,
+            st.audio.playing,
+            st.audio.loading,
+            has_decoded_wave,
+            is_audio_hover,
+            audio_speed_10,
+            st.audio.error.is_some(),
+        )
+    } else if is_audio_msg {
+        (false, false, false, has_decoded_wave, is_audio_hover, audio_speed_10, false)
+    } else {
+        (false, false, false, false, false, 10, false)
+    };
+
+    let copied_hash: u64 = st
+        .copied_key
+        .as_deref()
+        .filter(|k| k.starts_with(&msg.event_id))
+        .map(|k| {
+            let mut h: u64 = 0xcbf29ce484222325;
+            for b in k.bytes() {
+                h ^= u64::from(b);
+                h = h.wrapping_mul(0x100000001b3);
+            }
+            h
+        })
+        .unwrap_or(0);
+
+    let av_loaded = st.is_media_loaded(msg.sender_avatar.as_deref(), true);
+    let av_ready = st.is_media_ready(msg.sender_avatar.as_deref(), true);
+    let media_ready = st.is_media_ready(msg.media_mxc.as_deref(), false);
+    let thumb_loaded = st.is_media_loaded(msg.media_thumb_mxc.as_deref(), false);
+    let thumb_ready = st.is_media_ready(msg.media_thumb_mxc.as_deref(), false);
+
+    let mut lp_mask: u8 = 0;
+    for (idx, lp) in msg.link_previews.iter().take(8).enumerate() {
+        if st.is_media_ready(lp.image_mxc.as_deref(), false) {
+            lp_mask |= 1u8 << idx;
+        }
+    }
+    let mut rr_mask: u8 = 0;
+    for (idx, rr) in msg.read_by.iter().take(5).enumerate() {
+        if rr.avatar_mxc.is_none() || st.is_media_ready(rr.avatar_mxc.as_deref(), true) {
+            rr_mask |= 1u8 << idx;
+        }
+    }
+
+    let media_state: u8 = if let Some(m) = msg.media_mxc.as_deref() {
+        let k = UiState::media_cache_key(m, false);
+        if st.is_media_failed(Some(m), false) {
+            1
+        } else if media_ready {
+            3
+        } else if st.pending_media.contains(&k) || st.loaded_images.contains_key(&k) {
+            2
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+
+    let spoiler_open = st.revealed_spoilers.contains(&msg.event_id);
+    let video_state: u16 = if matches!(msg.kind, MessageKind::Video) {
+        let is_v_loading = st.loading_videos.contains(&msg.event_id);
+        let is_v_failed = st.failed_videos.contains_key(&msg.event_id);
+        let is_v_expanded = st
+            .video_lightbox
+            .as_ref()
+            .is_some_and(|v| v.event_id == msg.event_id);
+        let mut bits = u16::from(is_v_loading)
+            | (u16::from(is_v_failed) << 1)
+            | (u16::from(is_v_expanded) << 2);
+        if let Some(vp) = st.video_players.get(&msg.event_id) {
+            let st_code: u16 = match vp.player.state() {
+                PlayerState::Loading => 1,
+                PlayerState::Ready => 2,
+                PlayerState::Playing => 3,
+                PlayerState::Ended => 4,
+                PlayerState::Failed(_) => 5,
+                _ => 0,
+            };
+            let spd_code: u16 = if vp.last_rate > 1.8 {
+                2
+            } else if vp.last_rate > 1.2 {
+                1
+            } else {
+                0
+            };
+            bits |= (1 << 3)
+                | (st_code << 4)
+                | (u16::from(vp.player.is_playing()) << 7)
+                | (u16::from(vp.last_muted) << 8)
+                | (u16::from(vp.last_looping) << 9)
+                | (spd_code << 10)
+                | (u16::from(vp.dims.is_some()) << 12);
+        }
+        bits
+    } else {
+        0
+    };
+
+    let row_flags: u32 = u32::from(av_loaded)
+        | (u32::from(av_ready) << 1)
+        | (u32::from(media_ready) << 2)
+        | (u32::from(thumb_loaded) << 3)
+        | (u32::from(thumb_ready) << 4)
+        | (u32::from(is_highlighted) << 5)
+        | (u32::from(spoiler_open) << 6)
+        | (u32::from(compact) << 7)
+        | (u32::from(narrow_chat) << 8);
+
+    MessageRowMemoKey {
+        revision: msg.revision,
+        theme_ver,
+        row_flags,
+        media_state,
+        lp_mask,
+        rr_mask,
+        copied_hash,
+        audio_tick,
+        video_state,
+    }
+}
 
 pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) -> El {
     let Some(room) = s.chat.selected_room() else {
@@ -86,7 +243,7 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
     let rail_w = s.spaces_rail_width();
     let chat_pane_w = if win_w > 0.0 {
         let drawer_w = if s.right_drawer != RightDrawerTab::None && win_w >= 640.0 {
-            320.0
+            DRAWER_WIDTH
         } else {
             0.0
         };
@@ -118,10 +275,12 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
         build_room_header(s, room, pal, header_density)
     });
     let latest_pin_id = room.pinned_event_ids.last().cloned().unwrap_or_default();
+    let pin_failed = !latest_pin_id.is_empty() && s.failed_event_ids.contains(&latest_pin_id);
     let pin_ver = (
         room_id.as_str(),
         room.pinned_event_ids.len(),
         latest_pin_id,
+        pin_failed,
         room.timeline_revision,
         s.dismissed_pin_rooms.contains(&room_id),
         s.theme_ver,
@@ -138,14 +297,7 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
     };
     let theme_ver = s.theme_ver;
     let compact = s.chat.compact_mode;
-    let narrow_chat = win_w > 0.0 && win_w < 920.0;
-    let audio_active_id = s.audio.active_event_id.clone();
-    let audio_playing = s.audio.playing;
-    let audio_loading = s.audio.loading;
-    let audio_speed_10 = (s.audio.speed * 10.0).round() as u32;
-    let audio_has_err = s.audio.error.is_some();
-    let audio_hover_id = s.audio_hover_event_id.clone();
-    let copied_key = s.copied_key.clone();
+    let narrow_chat = chat_pane_w < 640.0;
     let highlight_id = s.highlight_event_id.as_ref().map(|(id, _)| id.clone());
     let pal_copy = *pal;
     let kit_rc = Rc::clone(kit);
@@ -154,8 +306,9 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
     let rows_container = col()
         .key("chat-rows")
         .w_full()
-        .px(14.0)
-        .py(8.0)
+        .px(16.0)
+        .pt(10.0)
+        .pb(14.0)
         .growth(GrowthSpec::default())
         .virtual_rows(
             msg_count,
@@ -191,120 +344,15 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
                     let Some(msg) = r.projected.get(real_i) else {
                         return el().h(1.0);
                     };
-                    let is_audio_msg = matches!(msg.kind, MessageKind::Audio);
-                    let is_audio_active =
-                        is_audio_msg && audio_active_id.as_deref() == Some(msg.event_id.as_str());
-                    let is_audio_hover =
-                        is_audio_msg && audio_hover_id.as_deref() == Some(msg.event_id.as_str());
-                    let has_decoded_wave =
-                        is_audio_msg && st.audio_waveforms.contains_key(&msg.event_id);
-                    let audio_tick = if is_audio_active {
-                        (
-                            true,
-                            audio_playing,
-                            audio_loading,
-                            has_decoded_wave,
-                            is_audio_hover,
-                            audio_speed_10,
-                            audio_has_err,
-                        )
-                    } else if is_audio_msg {
-                        (false, false, false, has_decoded_wave, is_audio_hover, audio_speed_10, false)
-                    } else {
-                        (false, false, false, false, false, 10, false)
-                    };
-                    let is_copied = copied_key
-                        .as_deref()
-                        .is_some_and(|k| k.starts_with(&msg.event_id));
                     let is_highlighted =
                         highlight_id.as_deref() == Some(msg.event_id.as_str());
-                    let av_loaded = st.is_media_loaded(msg.sender_avatar.as_deref(), true);
-                    let av_ready = st.is_media_ready(msg.sender_avatar.as_deref(), true);
-                    let media_ready = st.is_media_ready(msg.media_mxc.as_deref(), false);
-                    let thumb_loaded = st.is_media_loaded(msg.media_thumb_mxc.as_deref(), false);
-                    let thumb_ready = st.is_media_ready(msg.media_thumb_mxc.as_deref(), false);
-                    let lp_ready = msg
-                        .link_previews
-                        .iter()
-                        .any(|lp| st.is_media_ready(lp.image_mxc.as_deref(), false));
-                    let read_av_ready = msg
-                        .read_by
-                        .iter()
-                        .take(5)
-                        .all(|rr| rr.avatar_mxc.is_none() || st.is_media_ready(rr.avatar_mxc.as_deref(), true));
-                    let media_state: u8 = if let Some(m) = msg.media_mxc.as_deref() {
-                        let k = UiState::media_cache_key(m, false);
-                        if st.is_media_failed(Some(m), false) {
-                            1
-                        } else if media_ready {
-                            3
-                        } else if st.pending_media.contains(&k) || st.loaded_images.contains_key(&k)
-                        {
-                            2
-                        } else {
-                            0
-                        }
-                    } else {
-                        0
-                    };
-                    let spoiler_open = st.revealed_spoilers.contains(&msg.event_id);
-                    let video_state: u16 = if matches!(msg.kind, MessageKind::Video) {
-                        let is_v_loading = st.loading_videos.contains(&msg.event_id);
-                        let is_v_failed = st.failed_videos.contains_key(&msg.event_id);
-                        let is_v_expanded = st
-                            .video_lightbox
-                            .as_ref()
-                            .is_some_and(|v| v.event_id == msg.event_id);
-                        let mut bits = u16::from(is_v_loading)
-                            | (u16::from(is_v_failed) << 1)
-                            | (u16::from(is_v_expanded) << 2);
-                        if let Some(vp) = st.video_players.get(&msg.event_id) {
-                            let st_code: u16 = match vp.player.state() {
-                                PlayerState::Loading => 1,
-                                PlayerState::Ready => 2,
-                                PlayerState::Playing => 3,
-                                PlayerState::Ended => 4,
-                                PlayerState::Failed(_) => 5,
-                                _ => 0,
-                            };
-                            let spd_code: u16 = if vp.last_rate > 1.8 {
-                                2
-                            } else if vp.last_rate > 1.2 {
-                                1
-                            } else {
-                                0
-                            };
-                            bits |= (1 << 3)
-                                | (st_code << 4)
-                                | (u16::from(vp.player.is_playing()) << 7)
-                                | (u16::from(vp.last_muted) << 8)
-                                | (u16::from(vp.last_looping) << 9)
-                                | (spd_code << 10)
-                                | (u16::from(vp.dims.is_some()) << 12);
-                        }
-                        bits
-                    } else {
-                        0
-                    };
-                    let row_flags: u16 = u16::from(av_loaded)
-                        | (u16::from(av_ready) << 1)
-                        | (u16::from(media_ready) << 2)
-                        | (u16::from(thumb_loaded) << 3)
-                        | (u16::from(thumb_ready) << 4)
-                        | (u16::from(lp_ready) << 5)
-                        | (u16::from(is_copied) << 6)
-                        | (u16::from(is_highlighted) << 7)
-                        | (u16::from(spoiler_open) << 8)
-                        | (u16::from(compact) << 9)
-                        | (u16::from(narrow_chat) << 10)
-                        | (u16::from(read_av_ready) << 11);
-                    let memo_ver = (
-                        msg.revision,
+                    let memo_ver = message_row_memo_key(
+                        st,
+                        msg,
                         theme_ver,
-                        row_flags,
-                        media_state,
-                        audio_tick,
-                        video_state,
+                        compact,
+                        narrow_chat,
+                        is_highlighted,
                     );
                     memo(&msg.event_id, memo_ver, || {
                         build_message_row_opts(
@@ -321,9 +369,9 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
                 }
             },
         )
-        // Prefix version bumps ONLY on room switch / prepend / filter change -> activates O(1) tail-append fast path!
-        .virtual_rows_version((s.timeline_key_ver, show_state))
-        .virtual_rows_prefix_version((s.timeline_key_ver, show_state))
+        // Prefix version bumps on room switch / prepend / reset / send-confirm without remounting scroll!
+        .virtual_rows_version((s.timeline_prefix_ver, show_state))
+        .virtual_rows_prefix_version((s.timeline_prefix_ver, show_state))
         .virtual_rows_append_only()
         .on_visible_rows(|st: &mut UiState, range| {
             st.queue_media_for_visible_messages(range);
@@ -331,22 +379,51 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
         })
         .virtual_overscan(1.0, 0.5);
 
-    let loading_banner = room.loading_history.then(|| {
-        row()
-            .key("history-spinner")
-            .w_full()
-            .h(32.0)
-            .gap(8.0)
-            .no_scroll_anchor()
-            .center()
-            .child(Spinner::new().size(13.0).color(pal.accent).build(kit))
-            .child(
-                text("Loading older messages…")
-                    .font(TYPE_META)
-                    .color(pal.fg_muted),
-            )
-    });
+    let loading_banner = if room.loading_history {
+        Some(
+            row()
+                .key("history-spinner")
+                .w_full()
+                .h(32.0)
+                .gap(8.0)
+                .no_scroll_anchor()
+                .center()
+                .child(Spinner::new().size(13.0).color(pal.accent).build(kit))
+                .child(
+                    text("Loading older messages…")
+                        .font(TYPE_CAPTION)
+                        .color(pal.fg_muted),
+                ),
+        )
+    } else if room.has_more_history && msg_count > 0 {
+        Some(
+            row()
+                .key("load-older-btn")
+                .w_full()
+                .py(8.0)
+                .no_scroll_anchor()
+                .center()
+                .child(
+                    el().px(10.0)
+                        .py(4.0)
+                        .radius(pal.radii.control)
+                        .fill(Color::TRANSPARENT)
+                        .hover_fill(pal.bg_mid)
+                        .on_press(|st: &mut UiState| {
+                            st.request_older_messages();
+                        })
+                        .child(
+                            text("Load older messages")
+                                .font(TYPE_CAPTION)
+                                .color(pal.fg_muted),
+                        ),
+                ),
+        )
+    } else {
+        None
+    };
 
+    let rid_tail_read = room_id.clone();
     let scroll_area = col()
         .key("chat-scroll")
         .w_full()
@@ -357,9 +434,21 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
         .scroll(ScrollSpec::stick_bottom())
         .scroll_margin(24.0)
         .scroll_fade(ScrollFade::strength(12.0))
-        .on_scroll_tail_gap_if(80.0, |st: &mut UiState, far: bool| {
-            let changed = st.scrolled_up != far;
+        .on_scroll_tail_gap_if(80.0, move |st: &mut UiState, far: bool| {
+            let was_far = st.scrolled_up;
+            let changed = was_far != far;
             st.scrolled_up = far;
+            if was_far
+                && !far
+                && st.chat.window_focused
+                && st
+                    .chat
+                    .rooms
+                    .get(&rid_tail_read)
+                    .is_some_and(|r| r.has_numeric_unread())
+            {
+                st.mark_room_read(&rid_tail_read, None);
+            }
             changed
         })
         .on_near_top_if(200.0, |st: &mut UiState, near_top: bool| {
@@ -373,8 +462,9 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
         .child(rows_container)
         .scroll_bar(kit);
 
+    // Keyed strictly on `room_mount_ver` so LoadOlder / SendComplete never remount scroll!
     let mut timeline_stack = el()
-        .key(format!("timeline-stack-{}", s.timeline_key_ver))
+        .key(format!("timeline-stack-{}", s.room_mount_ver))
         .w_full()
         .grow(1.0)
         .min_h(0.0)
@@ -388,23 +478,28 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
         } else {
             "Jump to latest".to_owned()
         };
+        let pill_fg = if unread_count > 0 {
+            pal.accent
+        } else {
+            pal.fg_mid
+        };
         let rid_jump = room_id.clone();
         timeline_stack = timeline_stack.child(
             row()
                 .key("jump-latest-pill")
                 .pin(None, None, Some(18.0), Some(14.0))
                 .px(12.0)
-                .py(7.0)
+                .py(6.5)
                 .gap(6.0)
                 .center_y()
                 .radius(pal.radii.pill)
                 .backdrop_blur(BackdropBlur::new(14.0).saturate(1.3))
-                .fill(pal.tint(pal.bg_elevated, 0.86))
+                .fill(pal.tint(pal.bg_elevated, 0.88))
                 .hover_fill(pal.bg_mid)
                 .border(
                     1.0,
                     if unread_count > 0 {
-                        pal.accent
+                        pal.tint(pal.accent, 0.55)
                     } else {
                         pal.border_strong
                     },
@@ -424,8 +519,8 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
                     tx.scroll_to_bottom("chat-scroll");
                     st.mark_room_read(&rid_jump, Some(tx));
                 })
-                .child(text(pill_label).font(TYPE_META).color(pal.accent))
-                .child(ui_icon(&icons::ARROW_DOWN, 13.0, pal.accent)),
+                .child(text(pill_label).font(TYPE_CAPTION).color(pill_fg))
+                .child(ui_icon(&icons::ARROW_DOWN, 12.5, pill_fg)),
         );
     }
 
@@ -492,6 +587,7 @@ fn build_pinned_bar(s: &UiState, room: &chat_state::RoomState, pal: &Palette) ->
         None => (None, "Loading pinned message…".to_owned()),
     };
 
+    let rid_pin_jump = room.meta.room_id.clone();
     let mut content_zone = row()
         .grow(1.0)
         .min_w(0.0)
@@ -499,13 +595,12 @@ fn build_pinned_bar(s: &UiState, room: &chat_state::RoomState, pal: &Palette) ->
         .center_y()
         .on_press(move |st: &mut UiState, tx: &mut Tx| {
             if count == 1 {
-                tx.scroll_into_view(latest_pin.clone());
+                st.jump_to_event_in_room(&rid_pin_jump, &latest_pin, tx);
             } else {
                 st.toggle_room_info(RoomInfoSection::Pinned);
             }
         })
-        .child(el().w(2.5).h(16.0).radius(2.0).fill(pal.accent))
-        .child(ui_icon(&icons::PIN, 13.0, pal.accent));
+        .child(ui_icon(&icons::PIN, 13.0, pal.tint(pal.accent, 0.85)));
 
     if let Some(sender) = sender_opt {
         content_zone = content_zone.child(
@@ -523,7 +618,7 @@ fn build_pinned_bar(s: &UiState, room: &chat_state::RoomState, pal: &Palette) ->
             .min_w(0.0),
     );
 
-    let mut bar = row()
+    let bar = row()
         .key("pinned-bar")
         .w_full()
         .h(36.0)
@@ -552,20 +647,18 @@ fn build_pinned_bar(s: &UiState, room: &chat_state::RoomState, pal: &Palette) ->
                     .color(pal.fg_mid),
                 )
                 .child(ui_icon(&icons::CHEVRON_RIGHT, 12.0, pal.fg_muted)),
-        );
-
-    if count == 1 {
-        bar = bar.child(
+        )
+        .child(
             el().size(22.0, 22.0)
                 .center()
                 .radius(pal.radii.micro)
                 .hover_fill(pal.bg_elevated)
+                .help("Dismiss pinned banner")
                 .on_press(move |st: &mut UiState| {
                     st.dismissed_pin_rooms.insert(rid_dismiss.clone());
                 })
                 .child(ui_icon(&icons::X, 12.0, pal.fg_muted)),
         );
-    }
 
     Some(bar)
 }

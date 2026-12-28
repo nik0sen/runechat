@@ -439,6 +439,7 @@ pub enum ActiveModal {
     MessageMenu {
         room_id: String,
         event_id: String,
+        selected_text: Option<String>,
     },
     RoomMenu {
         room_id: String,

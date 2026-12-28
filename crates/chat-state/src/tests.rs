@@ -1457,3 +1457,139 @@ fn forwarded_vcf_call_notices_and_reply_suffix_project_cleanly() {
     let reply = room.projected[2].reply_to.as_ref().expect("reply quote");
     assert_eq!(reply.sender_name, "Maya Lin");
 }
+
+#[test]
+fn html_only_forwarded_caption_suppressed_and_revision_invalidates_on_decrypt_and_reply_fetch() {
+    let mut st = ChatState::default();
+    st.client_state.user_id = "@me:ex".into();
+    let mut rooms = HashMap::new();
+    rooms.insert(
+        "!r:ex".into(),
+        SyncRoom {
+            meta: Some(RoomMeta {
+                room_id: "!r:ex".into(),
+                name: Some("Audit Room".into()),
+                ..Default::default()
+            }),
+            timeline: vec![
+                TimelineTuple { timeline_rowid: 1, event_rowid: 1 },
+                TimelineTuple { timeline_rowid: 2, event_rowid: 2 },
+                TimelineTuple { timeline_rowid: 3, event_rowid: 3 },
+            ],
+            events: vec![
+                // Forwarded status signaled ONLY via HTML data-mx-forwarded-notice (no JSON flag!)
+                serde_json::from_value(json!({
+                    "rowid": 1,
+                    "timeline_rowid": 1,
+                    "room_id": "!r:ex",
+                    "event_id": "$html_fwd",
+                    "sender": "@alice:ex",
+                    "type": "m.room.message",
+                    "timestamp": 1735000001000i64,
+                    "content": {
+                        "msgtype": "m.file",
+                        "body": "↷ Forwarded message",
+                        "filename": "Card.vcf",
+                        "format": "org.matrix.custom.html",
+                        "formatted_body": "<p data-mx-forwarded-notice><em>↷ Forwarded message</em></p>",
+                        "url": "mxc://ex/card1"
+                    }
+                }))
+                .unwrap(),
+                // Initially undecrypted message
+                serde_json::from_value(json!({
+                    "rowid": 2,
+                    "timeline_rowid": 2,
+                    "room_id": "!r:ex",
+                    "event_id": "$enc1",
+                    "sender": "@alice:ex",
+                    "type": "m.room.encrypted",
+                    "timestamp": 1735000002000i64,
+                    "content": { "algorithm": "m.megolm.v1.aes-sha2" },
+                    "decrypted_type": "",
+                    "decrypted": { "error": "Unable to decrypt: missing key" }
+                }))
+                .unwrap(),
+                // Reply pointing at an unloaded target event
+                serde_json::from_value(json!({
+                    "rowid": 3,
+                    "timeline_rowid": 3,
+                    "room_id": "!r:ex",
+                    "event_id": "$rep_missing",
+                    "sender": "@bob:ex",
+                    "type": "m.room.message",
+                    "timestamp": 1735000003000i64,
+                    "content": {
+                        "msgtype": "m.text",
+                        "body": "Replying to old event",
+                        "m.relates_to": {
+                            "m.in_reply_to": { "event_id": "$older_target" }
+                        }
+                    }
+                }))
+                .unwrap(),
+            ],
+            ..Default::default()
+        },
+    );
+    st.apply_sync_complete(SyncComplete {
+        clear_state: true,
+        rooms,
+        ..Default::default()
+    });
+    st.ensure_room_projected("!r:ex");
+
+    let proj0 = &st.rooms["!r:ex"].projected;
+    assert!(proj0[0].is_forwarded);
+    assert_eq!(proj0[0].media_caption, None);
+    assert_eq!(proj0[0].media_caption_markdown, None);
+
+    let enc_rev_before = proj0[1].revision;
+    let rep_rev_before = proj0[2].revision;
+
+    // Decryption arrives in-place -> revision MUST change so memoized row repaints!
+    let decrypted_ev: MatrixEvent = serde_json::from_value(json!({
+        "rowid": 2,
+        "timeline_rowid": 2,
+        "room_id": "!r:ex",
+        "event_id": "$enc1",
+        "sender": "@alice:ex",
+        "type": "m.room.encrypted",
+        "decrypted_type": "m.room.message",
+        "timestamp": 1735000002000i64,
+        "content": {},
+        "decrypted": { "msgtype": "m.text", "body": "Decrypted hello!" }
+    }))
+    .unwrap();
+    st.apply_events_decrypted(gomuks_client::EventsDecrypted {
+        room_id: "!r:ex".into(),
+        events: vec![decrypted_ev],
+        preview_event_rowid: 2,
+        ..Default::default()
+    });
+
+    // Missing reply target arrives via FetchEvent -> reply row revision MUST change!
+    let fetched_target: MatrixEvent = serde_json::from_value(json!({
+        "rowid": 99,
+        "room_id": "!r:ex",
+        "event_id": "$older_target",
+        "sender": "@alice:ex",
+        "type": "m.room.message",
+        "timestamp": 1735000000100i64,
+        "content": { "msgtype": "m.text", "body": "Original older message" }
+    }))
+    .unwrap();
+    st.apply_single_fetched_event(fetched_target);
+    st.ensure_room_projected("!r:ex");
+
+    let proj1 = &st.rooms["!r:ex"].projected;
+    assert_eq!(proj1[1].kind, MessageKind::Text);
+    assert_eq!(proj1[1].body, "Decrypted hello!");
+    assert_ne!(proj1[1].revision, enc_rev_before);
+
+    assert_eq!(
+        proj1[2].reply_to.as_ref().unwrap().preview,
+        "Original older message"
+    );
+    assert_ne!(proj1[2].revision, rep_rev_before);
+}

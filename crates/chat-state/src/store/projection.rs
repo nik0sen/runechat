@@ -172,7 +172,7 @@ impl RoomState {
                 prev_was_fully_read = true;
             }
             prev_date = msg.date_label.clone();
-            if matches!(msg.kind, MessageKind::StateSummary) {
+            if matches!(msg.kind, MessageKind::StateSummary | MessageKind::CallNotice) {
                 prev_sender = None;
             } else {
                 prev_sender = Some(msg.sender.clone());
@@ -314,7 +314,7 @@ impl RoomState {
         } else {
             let mt = display_ev.msgtype().unwrap_or("m.text");
             let raw_body_stripped = strip_plain_reply_fallback(display_ev.body(), has_reply_rel);
-            let raw_body = if is_forwarded {
+            let mut raw_body = if is_forwarded {
                 strip_forwarded_prefix(raw_body_stripped).to_owned()
             } else {
                 raw_body_stripped.to_owned()
@@ -335,6 +335,7 @@ impl RoomState {
                 let conv = matrix_html_to_markdown(fhtml);
                 if conv.is_forwarded {
                     is_forwarded = true;
+                    raw_body = strip_forwarded_prefix(&raw_body).to_owned();
                 }
                 if conv.has_spoiler {
                     has_spoiler = true;
@@ -398,40 +399,39 @@ impl RoomState {
             MessageKind::Image | MessageKind::Video | MessageKind::Audio | MessageKind::File
         ) {
             if let Some(cap) = display_ev.media_caption() {
-                let cap_clean = if is_forwarded {
+                let mut cap_clean = if is_forwarded {
                     strip_forwarded_prefix(strip_plain_reply_fallback(cap, has_reply_rel))
                 } else {
                     strip_plain_reply_fallback(cap, has_reply_rel)
                 }
                 .trim();
+                let mut parsed_md: Option<String> = None;
+                if let Some(fhtml) = display_ev.formatted_body() {
+                    let conv = matrix_html_to_markdown(fhtml);
+                    if conv.is_forwarded {
+                        is_forwarded = true;
+                        cap_clean = strip_forwarded_prefix(cap_clean).trim();
+                    }
+                    if conv.has_spoiler {
+                        has_spoiler = true;
+                    }
+                    let md_clean = if is_forwarded {
+                        strip_forwarded_prefix(&conv.markdown)
+                    } else {
+                        conv.markdown.as_str()
+                    }
+                    .trim();
+                    if !md_clean.is_empty() {
+                        parsed_md = Some(md_clean.to_owned());
+                    }
+                }
                 let matches_filename = display_ev
                     .media_filename()
                     .is_some_and(|fname| cap_clean == fname.trim());
                 if cap_clean.is_empty() || matches_filename {
                     (None, None)
                 } else {
-                    let cap_md = if let Some(fhtml) = display_ev.formatted_body() {
-                        let conv = matrix_html_to_markdown(fhtml);
-                        if conv.is_forwarded {
-                            is_forwarded = true;
-                        }
-                        if conv.has_spoiler {
-                            has_spoiler = true;
-                        }
-                        let md_clean = if is_forwarded {
-                            strip_forwarded_prefix(&conv.markdown)
-                        } else {
-                            conv.markdown.as_str()
-                        }
-                        .trim();
-                        if md_clean.is_empty() {
-                            cap_clean.to_owned()
-                        } else {
-                            md_clean.to_owned()
-                        }
-                    } else {
-                        cap_clean.to_owned()
-                    };
+                    let cap_md = parsed_md.unwrap_or_else(|| cap_clean.to_owned());
                     (Some(cap_clean.to_owned()), Some(cap_md))
                 }
             } else {
@@ -506,7 +506,7 @@ impl RoomState {
         let date_label = format_date_divider_with_today(ev.timestamp, today);
         let show_date_divider = !date_label.is_empty() && date_label != prev_date;
         let grouped_with_prev = !show_date_divider
-            && !matches!(kind, MessageKind::StateSummary)
+            && !matches!(kind, MessageKind::StateSummary | MessageKind::CallNotice)
             && prev_sender == Some(ev.sender.as_str())
             && (ev.timestamp - prev_ts).abs() < 5 * 60 * 1000
             && reply_to.is_none();
@@ -516,6 +516,8 @@ impl RoomState {
             .get("session_id")
             .and_then(Value::as_str)
             .map(str::to_owned);
+        let decryption_error = ev.decryption_err().map(str::to_owned);
+        let link_previews = display_ev.link_previews();
 
         let read_by = receipts_by_event
             .get(&ev.event_id)
@@ -529,6 +531,23 @@ impl RoomState {
         ev.is_redacted().hash(&mut hasher);
         ev.is_pending_send().hash(&mut hasher);
         ev.send_error.hash(&mut hasher);
+        std::mem::discriminant(&kind).hash(&mut hasher);
+        decryption_error.hash(&mut hasher);
+        body.hash(&mut hasher);
+        markdown_body.hash(&mut hasher);
+        media_mxc.hash(&mut hasher);
+        media_caption_markdown.hash(&mut hasher);
+        is_forwarded.hash(&mut hasher);
+        if let Some(ref rep) = reply_to {
+            rep.event_id.hash(&mut hasher);
+            rep.sender_name.hash(&mut hasher);
+            rep.preview.hash(&mut hasher);
+        }
+        link_previews.len().hash(&mut hasher);
+        for lp in &link_previews {
+            lp.url.hash(&mut hasher);
+            lp.image_mxc.hash(&mut hasher);
+        }
         sender_name.hash(&mut hasher);
         sender_avatar.hash(&mut hasher);
         grouped_with_prev.hash(&mut hasher);
@@ -539,7 +558,7 @@ impl RoomState {
         for rxn in &reactions {
             rxn.key.hash(&mut hasher);
             rxn.count.hash(&mut hasher);
-            rxn.own_event_id.is_some().hash(&mut hasher);
+            rxn.own_event_id.hash(&mut hasher);
         }
         read_by.len().hash(&mut hasher);
         for rr in &read_by {
@@ -594,7 +613,7 @@ impl RoomState {
             is_pinned,
             location,
             poll,
-            link_previews: display_ev.link_previews(),
+            link_previews,
             read_by,
             unread_marker_above: false,
             reply_to,
@@ -603,7 +622,7 @@ impl RoomState {
             reactions,
             is_pending: ev.is_pending_send(),
             send_error: ev.real_send_error().map(str::to_owned),
-            decryption_error: ev.decryption_err().map(str::to_owned),
+            decryption_error,
             decryption_session_id,
             grouped_with_prev,
             show_date_divider,

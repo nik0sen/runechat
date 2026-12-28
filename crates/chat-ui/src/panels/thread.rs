@@ -6,20 +6,19 @@ use super::drawer_header;
 use std::rc::Rc;
 
 use rune::{
-    El,
-    ScrollSpec, Tx, auto_grow, col, el, memo, row,
+    Color, El, ScrollFade, ScrollSpec, Tx, auto_grow, col, el, memo, row,
     text, text_input,
 };
 use rune_kit::{Kit, ScrollBar, Spinner};
 
 use crate::icons::{self, ui_icon};
 use crate::state::{
-    UiAction, UiState,
+    DRAWER_WIDTH, UiAction, UiState,
 };
 use crate::theme::{
-    Palette, TYPE_BODY, TYPE_META,
+    Palette, TYPE_BODY, TYPE_CAPTION,
 };
-use crate::timeline::build_message_row;
+use crate::timeline::{build_message_row, message_row_memo_key};
 
 
 pub fn build_thread_panel(s: &UiState, pal: &Palette, kit: &Rc<Kit>) -> El {
@@ -28,10 +27,14 @@ pub fn build_thread_panel(s: &UiState, pal: &Palette, kit: &Rc<Kit>) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .px(10.0)
-        .py(8.0)
-        .gap(4.0)
-        .scroll(ScrollSpec::stick_bottom());
+        .px(8.0)
+        .pt(8.0)
+        .pb(12.0)
+        .selection_group(true)
+        .freeze_while_selected(true)
+        .scroll(ScrollSpec::stick_bottom())
+        .scroll_margin(20.0)
+        .scroll_fade(ScrollFade::strength(12.0));
 
     if let Some(nb) = s.chat.thread.next_batch.clone() {
         let rid = s.chat.thread.room_id.clone();
@@ -52,7 +55,7 @@ pub fn build_thread_panel(s: &UiState, pal: &Palette, kit: &Rc<Kit>) -> El {
                 })
                 .child(
                     text("Load older thread replies")
-                        .font(TYPE_META)
+                        .font(TYPE_CAPTION)
                         .color(pal.blue),
                 ),
         );
@@ -66,25 +69,33 @@ pub fn build_thread_panel(s: &UiState, pal: &Palette, kit: &Rc<Kit>) -> El {
                 .gap(8.0)
                 .center()
                 .child(Spinner::new().size(13.0).color(pal.accent).build(kit))
-                .child(text("Loading thread…").font(TYPE_META).color(pal.fg_muted)),
+                .child(text("Loading thread…").font(TYPE_CAPTION).color(pal.fg_muted)),
         );
     }
 
     let rid = s.chat.thread.room_id.clone();
     let theme_ver = s.theme_ver;
     let compact = s.chat.compact_mode;
-    for msg in &s.chat.thread.messages {
-        let av_ready = s.is_media_ready(msg.sender_avatar.as_deref(), true);
-        let media_ready = s.is_media_ready(msg.media_mxc.as_deref(), false);
-        let spoiler_open = s.revealed_spoilers.contains(&msg.event_id);
-        let rev = (
-            msg.revision,
-            theme_ver,
-            av_ready,
-            media_ready,
-            spoiler_open,
-            compact,
-        );
+    let reply_count = s.chat.thread.messages.len().saturating_sub(1);
+    for (idx, msg) in s.chat.thread.messages.iter().enumerate() {
+        if idx == 1 {
+            let div_label = if reply_count == 1 {
+                "1 reply".to_owned()
+            } else {
+                format!("{reply_count} replies")
+            };
+            scroll = scroll.child(
+                row()
+                    .w_full()
+                    .py(8.0)
+                    .px(6.0)
+                    .gap(8.0)
+                    .center_y()
+                    .child(text(div_label).font(TYPE_CAPTION).color(pal.fg_muted))
+                    .child(el().grow(1.0).h(1.0).fill(pal.border_subtle)),
+            );
+        }
+        let rev = message_row_memo_key(s, msg, theme_ver, compact, true, false);
         scroll = scroll.child(memo(format!("th-row-{}", msg.event_id), rev, || {
             build_message_row(s, &rid, msg, pal, kit, true)
         }));
@@ -92,6 +103,7 @@ pub fn build_thread_panel(s: &UiState, pal: &Palette, kit: &Rc<Kit>) -> El {
 
     let field = text_input(&s.thread_composer_edit, TYPE_BODY)
         .key("thread-composer")
+        .label("Thread reply composer")
         .w_full()
         .min_w(0.0)
         .color(pal.fg)
@@ -104,56 +116,62 @@ pub fn build_thread_panel(s: &UiState, pal: &Palette, kit: &Rc<Kit>) -> El {
         });
 
     let can_send_thread = !s.thread_composer_edit.text.trim().is_empty();
-    let composer = row()
+    let composer = el()
         .w_full()
         .px(10.0)
         .py(8.0)
-        .gap(6.0)
-        .items_end()
         .border_sides([1.0, 0.0, 0.0, 0.0], pal.border_subtle)
         .child(
             row()
-                .grow(1.0)
+                .w_full()
                 .min_w(0.0)
-                .min_h(30.0)
-                .px(8.0)
-                .py(4.0)
-                .center_y()
-                .radius(pal.radii.control)
-                .fill(pal.bg)
+                .px(7.0)
+                .py(5.0)
+                .gap(4.0)
+                .items_end()
+                .radius(pal.radii.card)
+                .fill(pal.bg_mid)
                 .border(1.0, pal.border_subtle)
-                .focus_within_ring(1.0, 0.0, pal.tint(pal.accent, 0.55))
-                .child(auto_grow(field, 1, 5).grow(1.0).min_w(0.0)),
-        )
-        .child(
-            el().size(30.0, 30.0)
-                .center()
-                .radius(pal.radii.control)
-                .fill(if can_send_thread {
-                    pal.accent
-                } else {
-                    pal.bg_mid
-                })
-                .hover_fill(if can_send_thread {
-                    pal.yellow
-                } else {
-                    pal.bg_elevated
-                })
-                .on_press(|st: &mut UiState, tx: &mut Tx| st.send_thread_message(tx))
-                .child(ui_icon(
-                    &icons::SEND_HORIZONTAL,
-                    14.0,
-                    if can_send_thread {
-                        pal.on_accent()
-                    } else {
-                        pal.fg_muted
-                    },
-                )),
+                .focus_within_ring(1.0, -1.0, pal.border_strong)
+                .child(
+                    row()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .min_h(26.0)
+                        .px(4.0)
+                        .center_y()
+                        .child(auto_grow(field, 1, 5).grow(1.0).min_w(0.0)),
+                )
+                .child(
+                    el().size(28.0, 26.0)
+                        .center()
+                        .radius(pal.radii.control)
+                        .fill(if can_send_thread {
+                            pal.accent
+                        } else {
+                            Color::TRANSPARENT
+                        })
+                        .hover_fill(if can_send_thread {
+                            pal.yellow
+                        } else {
+                            pal.bg_elevated
+                        })
+                        .on_press(|st: &mut UiState, tx: &mut Tx| st.send_thread_message(tx))
+                        .child(ui_icon(
+                            &icons::SEND_HORIZONTAL,
+                            14.0,
+                            if can_send_thread {
+                                pal.on_accent()
+                            } else {
+                                pal.fg_muted
+                            },
+                        )),
+                ),
         );
 
     col()
         .key("thread-panel")
-        .w(340.0)
+        .w(DRAWER_WIDTH)
         .h_full()
         .min_h(0.0)
         .fill(pal.bg_sidebar)

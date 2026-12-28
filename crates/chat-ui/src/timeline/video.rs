@@ -29,9 +29,9 @@ pub(super) fn build_video_body(s: &UiState, msg: &TimelineMessage, pal: &Palette
         .clone()
         .unwrap_or_else(|| "video.mp4".to_owned());
     let meta = match (msg.media_size, msg.audio_duration_ms) {
-        (Some(sz), Some(dur)) => format!("Video · {} · {}", format_duration_ms(dur), format_bytes(sz)),
-        (Some(sz), None) => format!("Video · {}", format_bytes(sz)),
-        (None, Some(dur)) => format!("Video · {}", format_duration_ms(dur)),
+        (Some(sz), Some(dur)) => format!("{} · {}", format_duration_ms(dur), format_bytes(sz)),
+        (Some(sz), None) => format_bytes(sz),
+        (None, Some(dur)) => format_duration_ms(dur),
         (None, None) => "Video".to_owned(),
     };
     let vp_opt = s.video_players.get(&msg.event_id);
@@ -40,8 +40,8 @@ pub(super) fn build_video_body(s: &UiState, msg: &TimelineMessage, pal: &Palette
         && w > 0
         && h > 0
     {
-        let scale = (420.0 / w as f32).min(270.0 / h as f32).min(1.0);
-        ((w as f32 * scale).max(240.0), (h as f32 * scale).max(150.0))
+        let scale = (440.0 / w as f32).min(340.0 / h as f32).min(1.0);
+        ((w as f32 * scale).max(180.0), (h as f32 * scale).max(150.0))
     } else {
         (360.0, 210.0)
     };
@@ -333,23 +333,12 @@ pub(super) fn build_video_body(s: &UiState, msg: &TimelineMessage, pal: &Palette
                         .child(ui_icon(&icons::MAXIMIZE_2, 13.0, Color::WHITE)),
                 );
 
+            // Transport bar already carries Expand; keep top-right strictly to Save
+            let _ = eid_expand_top;
             let top_actions = row()
                 .pin(None, Some(8.0), Some(8.0), None)
                 .gap(5.0)
                 .group_opacity(controls_base_opacity, 1.0)
-                .child(
-                    el().size(26.0, 26.0)
-                        .center()
-                        .radius(pal.radii.micro)
-                        .backdrop_blur(BackdropBlur::new(10.0))
-                        .fill(pal.tint(Color::BLACK, 0.68))
-                        .hover_fill(pal.tint(Color::BLACK, 0.88))
-                        .help("Expand video")
-                        .on_press(move |st: &mut UiState| {
-                            st.expand_loaded_video(&eid_expand_top);
-                        })
-                        .child(ui_icon(&icons::MAXIMIZE_2, 13.0, Color::WHITE)),
-                )
                 .child(
                     el().size(26.0, 26.0)
                         .center()
@@ -409,23 +398,27 @@ pub(super) fn build_video_body(s: &UiState, msg: &TimelineMessage, pal: &Palette
                         ),
                 );
             } else if !is_playing {
+                // Centered 48pt play button (does NOT swallow full-frame double-click or drag-out!)
                 let eid_center = eid.clone();
                 frame = frame.child(
-                    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                        .center()
-                        .on_press(move |st: &mut UiState, tx: &mut Tx| {
-                            st.toggle_inline_video(&eid_center, tx);
-                        })
-                        .child(
-                            el().size(48.0, 48.0)
-                                .center()
-                                .radius(24.0)
-                                .backdrop_blur(BackdropBlur::new(10.0))
-                                .fill(pal.tint(Color::BLACK, 0.65))
-                                .border(1.5, pal.accent)
-                                .pl(2.0)
-                                .child(ui_icon(&icons::PLAY_FILLED, 20.0, pal.accent)),
-                        ),
+                    el().pin(
+                        Some((vw - 48.0) * 0.5),
+                        Some((vh - 48.0) * 0.5),
+                        None,
+                        None,
+                    )
+                    .size(48.0, 48.0)
+                    .center()
+                    .radius(24.0)
+                    .backdrop_blur(BackdropBlur::new(10.0))
+                    .fill(pal.tint(Color::BLACK, 0.62))
+                    .hover_fill(pal.tint(Color::BLACK, 0.80))
+                    .border(1.0, pal.tint(Color::WHITE, 0.28))
+                    .pl(2.0)
+                    .on_press(move |st: &mut UiState, tx: &mut Tx| {
+                        st.toggle_inline_video(&eid_center, tx);
+                    })
+                    .child(ui_icon(&icons::PLAY_FILLED, 20.0, Color::WHITE)),
                 );
             }
 
@@ -493,8 +486,9 @@ pub(super) fn build_video_body(s: &UiState, msg: &TimelineMessage, pal: &Palette
                 }
             });
 
+        frame = frame.hover_group();
         if let Some(img) = thumb_img {
-            frame = frame.pixels_fit(img.pixels(), SurfaceFit::Fill);
+            frame = frame.pixels_fit(img.pixels(), SurfaceFit::Fit);
         }
 
         let center_overlay = if is_loading {
@@ -536,7 +530,7 @@ pub(super) fn build_video_body(s: &UiState, msg: &TimelineMessage, pal: &Palette
                                 .py(3.0)
                                 .radius(pal.radii.micro)
                                 .fill(pal.bg_elevated)
-                                .hover_fill(pal.border_subtle)
+                                .hover_fill(pal.hover_elevated())
                                 .on_press(move |st: &mut UiState| {
                                     if let Some(m) = mxc_ext.clone() {
                                         st.emit(UiAction::OpenMediaExternally {
@@ -556,11 +550,11 @@ pub(super) fn build_video_body(s: &UiState, msg: &TimelineMessage, pal: &Palette
                     .center()
                     .radius(24.0)
                     .backdrop_blur(BackdropBlur::new(10.0))
-                    .fill(pal.tint(Color::BLACK, 0.65))
-                    .hover_fill(pal.tint(Color::BLACK, 0.82))
-                    .border(1.5, pal.accent)
+                    .fill(pal.tint(Color::BLACK, 0.62))
+                    .hover_fill(pal.tint(Color::BLACK, 0.80))
+                    .border(1.0, pal.tint(Color::WHITE, 0.28))
                     .pl(2.0)
-                    .child(ui_icon(&icons::PLAY_FILLED, 20.0, pal.accent)),
+                    .child(ui_icon(&icons::PLAY_FILLED, 20.0, Color::WHITE)),
             );
             if thumb_img.is_none() {
                 inner = inner.child(
@@ -588,6 +582,7 @@ pub(super) fn build_video_body(s: &UiState, msg: &TimelineMessage, pal: &Palette
                     .backdrop_blur(BackdropBlur::new(10.0))
                     .fill(pal.tint(Color::BLACK, 0.68))
                     .hover_fill(pal.tint(Color::BLACK, 0.88))
+                    .group_opacity(0.0, 1.0)
                     .help("Play expanded")
                     .on_press(move |st: &mut UiState, tx: &mut Tx| {
                         if let Some(m) = mxc_exp.clone() {
@@ -624,6 +619,7 @@ pub(super) fn build_video_body(s: &UiState, msg: &TimelineMessage, pal: &Palette
                     .radius(pal.radii.micro)
                     .fill(pal.tint(Color::BLACK, 0.72))
                     .hover_fill(pal.tint(Color::BLACK, 0.88))
+                    .group_opacity(0.0, 1.0)
                     .help("Save video")
                     .on_press(move |_: &mut UiState, tx: &mut Tx| {
                         let Some(mxc_val) = mxc_sv.clone() else {

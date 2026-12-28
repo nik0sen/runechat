@@ -9,7 +9,7 @@ use chat_state::{
     TimelineMessage, format_bytes,
 };
 use rune::{
-    Color, El, FileDialogOptions, Tx,
+    Color, DragItem, El, FileDialogOptions, Tx,
     col, el, row, spacer, text,
 };
 use rune_kit::Kit;
@@ -19,7 +19,7 @@ use crate::state::{
     UiAction, UiState,
 };
 use crate::theme::{
-    Palette, TYPE_BADGE, TYPE_BODY, TYPE_META, TYPE_SENDER,
+    Palette, TYPE_BADGE, TYPE_BODY, TYPE_META, TYPE_SENDER, TYPE_TIME,
 };
 
 pub(super) fn build_file_body(s: &UiState, msg: &TimelineMessage, pal: &Palette, kit: &Rc<Kit>) -> El {
@@ -40,6 +40,14 @@ pub(super) fn build_file_body(s: &UiState, msg: &TimelineMessage, pal: &Palette,
     let open_name = fname.clone();
     let save_name = fname.clone();
 
+    let mxc_open_card = msg.media_mxc.clone();
+    let keys_open_card = msg.media_keys.clone();
+    let open_name_card = fname.clone();
+    let drag_cache_key = msg
+        .media_mxc
+        .as_deref()
+        .map(|m| UiState::media_cache_key(m, false));
+
     let card = row()
         .px(12.0)
         .py(9.0)
@@ -49,33 +57,59 @@ pub(super) fn build_file_body(s: &UiState, msg: &TimelineMessage, pal: &Palette,
         .radius(pal.radii.card)
         .fill(pal.bg_mid)
         .border(1.0, pal.border_subtle)
+        .drag_out(move |st: &UiState| {
+            drag_cache_key
+                .as_deref()
+                .and_then(|k| st.media_disk_paths.get(k))
+                .map(|p| DragItem::new().file(p))
+        })
         .child(
-            el().size(32.0, 32.0)
-                .center()
-                .radius(pal.radii.control)
-                .fill(pal.tint(type_color, 0.16))
-                .child(ui_icon(&icons::FILE_TEXT, 16.0, type_color)),
-        )
-        .child(
-            col()
+            row()
                 .grow(1.0)
                 .min_w(0.0)
-                .gap(2.0)
+                .gap(10.0)
+                .center_y()
+                .on_press(move |st: &mut UiState| {
+                    if let Some(m) = mxc_open_card.clone() {
+                        st.emit(UiAction::OpenMediaExternally {
+                            mxc: m,
+                            encrypted: enc,
+                            keys: keys_open_card.clone(),
+                            filename: open_name_card.clone(),
+                        });
+                    }
+                })
                 .child(
-                    text(&fname)
-                        .font(TYPE_BODY)
-                        .color(pal.fg)
-                        .truncate_middle()
-                        .help_when_truncated(&fname),
+                    el().size(32.0, 32.0)
+                        .center()
+                        .radius(pal.radii.control)
+                        .fill(pal.tint(type_color, 0.16))
+                        .child(ui_icon(&icons::FILE_TEXT, 16.0, type_color)),
                 )
-                .child(text(&meta).font(TYPE_META).color(pal.fg_muted).truncate()),
+                .child(
+                    col()
+                        .grow(1.0)
+                        .min_w(0.0)
+                        .gap(2.0)
+                        .child(
+                            text(&fname)
+                                .font(TYPE_BODY)
+                                .color(pal.fg)
+                                .truncate_middle()
+                                .help_when_truncated(&fname)
+                                .selectable(true)
+                                .selection_color(pal.selection_color()),
+                        )
+                        .child(text(&meta).font(TYPE_TIME).color(pal.fg_muted).truncate()),
+                ),
         )
         .child(
             el().px(9.0)
                 .py(5.0)
                 .radius(pal.radii.control)
                 .fill(pal.bg_elevated)
-                .hover_fill(pal.border_subtle)
+                .border(1.0, pal.border_subtle)
+                .hover_fill(pal.hover_elevated())
                 .on_press(move |st: &mut UiState| {
                     if let Some(m) = mxc_open.clone() {
                         st.emit(UiAction::OpenMediaExternally {
@@ -86,14 +120,14 @@ pub(super) fn build_file_body(s: &UiState, msg: &TimelineMessage, pal: &Palette,
                         });
                     }
                 })
-                .child(text("Open").font(TYPE_META).color(pal.fg_mid)),
+                .child(text("Open").font(TYPE_META).color(pal.fg)),
         )
         .child(
             el().px(9.0)
                 .py(5.0)
                 .radius(pal.radii.control)
-                .fill(pal.bg_elevated)
-                .hover_fill(pal.border_subtle)
+                .fill(Color::TRANSPARENT)
+                .hover_fill(pal.bg_elevated)
                 .on_press(move |_: &mut UiState, tx: &mut Tx| {
                     let Some(mxc_val) = mxc_save.clone() else {
                         return;
@@ -117,7 +151,7 @@ pub(super) fn build_file_body(s: &UiState, msg: &TimelineMessage, pal: &Palette,
                         },
                     );
                 })
-                .child(text("Save").font(TYPE_META).color(pal.fg)),
+                .child(text("Save").font(TYPE_META).color(pal.fg_mid)),
         );
 
     let mut out = col().w_full().min_w(0.0).gap(5.0).child(card);
@@ -135,7 +169,11 @@ pub(super) fn build_file_body(s: &UiState, msg: &TimelineMessage, pal: &Palette,
 
 pub(super) fn build_location_body(msg: &TimelineMessage, pal: &Palette) -> El {
     let Some(loc) = &msg.location else {
-        return text(&msg.body).font(TYPE_BODY).color(pal.fg);
+        return text(&msg.body)
+            .font(TYPE_BODY)
+            .color(pal.fg)
+            .selectable(true)
+            .selection_color(pal.selection_color());
     };
     let osm_url = format!(
         "https://www.openstreetmap.org/?mlat={}&mlon={}#map=16/{}/{}",
@@ -146,7 +184,7 @@ pub(super) fn build_location_body(msg: &TimelineMessage, pal: &Palette) -> El {
         .py(9.0)
         .gap(10.0)
         .center_y()
-        .max_w(420.0)
+        .max_w(440.0)
         .radius(pal.radii.card)
         .fill(pal.bg_mid)
         .border(1.0, pal.border_subtle)
@@ -154,7 +192,7 @@ pub(super) fn build_location_body(msg: &TimelineMessage, pal: &Palette) -> El {
             el().size(32.0, 32.0)
                 .center()
                 .radius(pal.radii.control)
-                .fill(pal.tint(pal.green, 0.18))
+                .fill(pal.tint(pal.green, 0.16))
                 .child(ui_icon(&icons::MAP_PIN, 16.0, pal.green)),
         )
         .child(
@@ -162,38 +200,52 @@ pub(super) fn build_location_body(msg: &TimelineMessage, pal: &Palette) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .gap(2.0)
-                .child(text(&loc.description).font(TYPE_BODY).color(pal.fg).wrap())
                 .child(
-                    text(format!("{}, {}", loc.lat, loc.lon))
-                        .font(TYPE_META)
-                        .color(pal.fg_muted),
+                    text(&loc.description)
+                        .font(TYPE_BODY)
+                        .color(pal.fg)
+                        .wrap()
+                        .selectable(true)
+                        .selection_color(pal.selection_color()),
+                )
+                .child(
+                    text(format!("{:.5}, {:.5}", loc.lat, loc.lon))
+                        .font(TYPE_TIME)
+                        .color(pal.fg_muted)
+                        .selectable(true)
+                        .selection_color(pal.selection_color()),
                 ),
         )
         .child(
             el().px(9.0)
                 .py(5.0)
                 .radius(pal.radii.control)
-                .fill(pal.tint(pal.green, 0.2))
-                .hover_fill(pal.tint(pal.green, 0.35))
+                .fill(pal.bg_elevated)
+                .border(1.0, pal.border_subtle)
+                .hover_fill(pal.hover_elevated())
                 .on_press(move |st: &mut UiState| {
                     st.emit(UiAction::OpenExternalUrl(osm_url.clone()));
                 })
-                .child(text("Map").font(TYPE_META).color(pal.green)),
+                .child(text("Map").font(TYPE_META).color(pal.fg)),
         )
 }
 
 pub(super) fn build_poll_body(room_id: &str, msg: &TimelineMessage, pal: &Palette) -> El {
     let Some(poll) = &msg.poll else {
-        return text(&msg.body).font(TYPE_BODY).color(pal.fg);
+        return text(&msg.body)
+            .font(TYPE_BODY)
+            .color(pal.fg)
+            .selectable(true)
+            .selection_color(pal.selection_color());
     };
     let mut card = col()
-        .max_w(420.0)
+        .max_w(440.0)
         .w_full()
         .padding(12.0)
         .gap(8.0)
         .radius(pal.radii.card)
         .fill(pal.bg_mid)
-        .border(1.0, pal.border_strong)
+        .border(1.0, pal.border_subtle)
         .child(
             row()
                 .gap(6.0)
@@ -211,11 +263,18 @@ pub(super) fn build_poll_body(room_id: &str, msg: &TimelineMessage, pal: &Palett
                             if poll.total_votes == 1 { "" } else { "s" }
                         )
                     })
-                    .font(TYPE_BADGE)
+                    .font(TYPE_TIME)
                     .color(pal.fg_muted),
                 ),
         )
-        .child(text(&poll.question).font(TYPE_SENDER).color(pal.fg).wrap());
+        .child(
+            text(&poll.question)
+                .font(TYPE_SENDER)
+                .color(pal.fg)
+                .wrap()
+                .selectable(true)
+                .selection_color(pal.selection_color()),
+        );
 
     for ans in &poll.answers {
         let pct = if poll.total_votes > 0 {
@@ -235,7 +294,7 @@ pub(super) fn build_poll_body(room_id: &str, msg: &TimelineMessage, pal: &Palett
                 .gap(4.0)
                 .radius(pal.radii.control)
                 .fill(if ans.own_voted {
-                    pal.tint(pal.accent, 0.16)
+                    pal.tint(pal.accent, 0.10)
                 } else {
                     pal.bg
                 })
@@ -243,7 +302,7 @@ pub(super) fn build_poll_body(room_id: &str, msg: &TimelineMessage, pal: &Palett
                 .border(
                     1.0,
                     if ans.own_voted {
-                        pal.accent
+                        pal.tint(pal.accent, 0.45)
                     } else {
                         pal.border_subtle
                     },
@@ -281,14 +340,14 @@ pub(super) fn build_poll_body(room_id: &str, msg: &TimelineMessage, pal: &Palett
                         )
                         .child(
                             text(format!("{pct}% ({})", ans.votes))
-                                .font(TYPE_BADGE)
+                                .font(TYPE_TIME)
                                 .color(pal.fg_muted),
                         ),
                 )
                 .child(
                     row()
                         .w_full()
-                        .h(3.0)
+                        .h(4.0)
                         .radius(2.0)
                         .fill(pal.bg_elevated)
                         .child(
@@ -317,6 +376,7 @@ fn friendly_file_type(filename: &str, mime: Option<&str>, pal: &Palette) -> (&'s
         .unwrap_or_default();
     match ext.as_str() {
         "pdf" => ("PDF", pal.red),
+        "vcf" => ("CONTACT", pal.green),
         "doc" | "docx" | "odt" | "rtf" => ("DOC", pal.blue),
         "xls" | "xlsx" | "ods" | "csv" => ("SHEET", pal.green),
         "ppt" | "pptx" | "odp" => ("SLIDES", pal.orange),

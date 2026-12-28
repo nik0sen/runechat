@@ -101,6 +101,8 @@ pub(super) fn build_card_timeline(
         .grow(1.0)
         .min_h(0.0)
         .fill(pal.bg)
+        .selection_group(true)
+        .freeze_while_selected(true)
         .scroll(ScrollSpec::stick_bottom())
         .scroll_margin(16.0)
         .scroll_fade(ScrollFade::strength(10.0))
@@ -763,7 +765,9 @@ fn build_compact_rich_text(
         .max_w(content_max_w)
         .min_w(0.0)
         .wrap()
-        .wrap_anywhere();
+        .wrap_anywhere()
+        .selectable(true)
+        .selection_color(pal.selection_color());
     if let Some(k) = key {
         t = t.key(k);
     }

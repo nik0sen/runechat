@@ -18,7 +18,13 @@ use crate::theme::{
 };
 
 
-pub(super) fn build_message_menu(s: &UiState, room_id: &str, event_id: &str, pal: &Palette) -> El {
+pub(super) fn build_message_menu(
+    s: &UiState,
+    room_id: &str,
+    event_id: &str,
+    selected_text: Option<&str>,
+    pal: &Palette,
+) -> El {
     let msg = s
         .chat
         .rooms
@@ -55,7 +61,18 @@ pub(super) fn build_message_menu(s: &UiState, room_id: &str, event_id: &str, pal
     let edit_src = msg.edit_source.clone();
     let root_id = msg.thread_root.clone().unwrap_or_else(|| eid.clone());
 
-    let mut card = modal_shell("msg-menu-modal", 276.0, "Message Actions", pal)
+    let mut card = modal_shell("msg-menu-modal", 276.0, "Message Actions", pal);
+    if let Some(sel) = selected_text.filter(|t| !t.trim().is_empty()) {
+        let sel_owned = sel.to_owned();
+        card = card
+            .child(menu_row(&icons::COPY, "Copy Selection", false, pal, move |st, tx| {
+                tx.copy(sel_owned.clone());
+                st.set_toast_tx("Copied selected text", tx);
+                st.close_active_modal(tx);
+            }))
+            .child(menu_divider(pal));
+    }
+    card = card
         .child(menu_row(&icons::REPLY, "Reply", false, pal, {
             let eid = eid.clone();
             let sender = sender.clone();
@@ -137,17 +154,22 @@ pub(super) fn build_message_menu(s: &UiState, room_id: &str, event_id: &str, pal
         }));
     }
 
+    let copy_label = if selected_text.is_some_and(|t| !t.trim().is_empty()) {
+        "Copy Full Message"
+    } else {
+        "Copy Text"
+    };
     card = card
         .child(menu_divider(pal))
-        .child(menu_row(&icons::COPY, "Copy Text", false, pal, move |st, tx| {
+        .child(menu_row(&icons::COPY, copy_label, false, pal, move |st, tx| {
             tx.copy(copy_text.clone());
-            st.set_toast("Copied message text");
-            st.active_modal = None;
+            st.set_toast_tx("Copied message text", tx);
+            st.close_active_modal(tx);
         }))
         .child(menu_row(&icons::LINK, "Copy Matrix Link", false, pal, move |st, tx| {
             tx.copy(link.clone());
-            st.set_toast("Copied matrix.to link");
-            st.active_modal = None;
+            st.set_toast_tx("Copied matrix.to link", tx);
+            st.close_active_modal(tx);
         }))
         .child(menu_row(&icons::CODE, "View Event Source", false, pal, {
             let rid = rid.clone();

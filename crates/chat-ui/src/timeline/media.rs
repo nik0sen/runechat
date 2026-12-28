@@ -21,7 +21,7 @@ use crate::state::{
     UiAction, UiState,
 };
 use crate::theme::{
-    Palette, TYPE_BADGE, TYPE_BODY, TYPE_META, TYPE_SUB, ui_style,
+    Palette, TYPE_BADGE, TYPE_BODY, TYPE_META, TYPE_SUB, mono_style, ui_style,
 };
 
 fn is_plain_fast_text(s: &str) -> bool {
@@ -75,7 +75,9 @@ pub(super) fn build_markdown_block(
                 let was_copied = copied_for_closure.as_deref() == Some(btn_key.as_str());
                 col()
                     .w_full()
+                    .max_w(780.0)
                     .radius(pal_copy.radii.card)
+                    .clip_corners([pal_copy.radii.card; 4])
                     .border(1.0, pal_copy.border_subtle)
                     .fill(pal_copy.bg_sidebar)
                     .child(
@@ -85,7 +87,7 @@ pub(super) fn build_markdown_block(
                             .py(4.0)
                             .center_y()
                             .border_sides([0.0, 0.0, 1.0, 0.0], pal_copy.border_subtle)
-                            .child(text(lang).font(TYPE_BADGE).color(pal_copy.fg_muted))
+                            .child(text(lang).font(mono_style(10.5, 550.0)).color(pal_copy.fg_muted))
                             .child(spacer())
                             .child(
                                 row()
@@ -115,7 +117,7 @@ pub(super) fn build_markdown_block(
                                     ))
                                     .child(
                                         text(if was_copied { "Copied" } else { "Copy" })
-                                            .font(TYPE_BADGE)
+                                            .font(mono_style(10.5, 550.0))
                                             .color(if was_copied {
                                                 pal_copy.green
                                             } else {
@@ -128,7 +130,12 @@ pub(super) fn build_markdown_block(
             });
     }
 
-    builder.build(kit)
+    // Clear Markdown's internal selection_group so plain-text and Markdown messages
+    // participate in the single parent `chat-scroll` selection group (enables cross-message drag-select & Ctrl+A!).
+    builder
+        .build(kit)
+        .selection_group(false)
+        .max_w(if md.contains("```") { 780.0 } else { 720.0 })
 }
 
 pub(super) fn build_message_body(
@@ -159,7 +166,9 @@ pub(super) fn build_message_body(
                             .unwrap_or("Unable to decrypt message"),
                     )
                     .font(TYPE_SUB)
-                    .color(pal.orange),
+                    .color(pal.orange)
+                    .selectable(true)
+                    .selection_color(pal.selection_color()),
                 );
             if let Some(session_id) = sid {
                 r = r.child(
@@ -186,43 +195,60 @@ pub(super) fn build_message_body(
         MessageKind::File => build_file_body(s, msg, pal, kit),
         MessageKind::Location => build_location_body(msg, pal),
         MessageKind::Poll => build_poll_body(room_id, msg, pal),
-        MessageKind::CallNotice => row()
-            .px(9.0)
-            .py(4.0)
-            .gap(6.0)
-            .center_y()
-            .radius(pal.radii.control)
-            .fill(pal.tint(pal.bg_mid, 0.72))
-            .border(1.0, pal.border_subtle)
-            .child(ui_icon(&icons::PHONE, 12.5, pal.fg_muted))
-            .child(
-                text(&msg.body)
-                    .font(TYPE_SUB)
-                    .color(pal.fg_muted)
-                    .selectable(true),
-            ),
+        MessageKind::CallNotice => {
+            let is_missed = msg.body.starts_with("Missed");
+            row()
+                .px(9.0)
+                .py(4.0)
+                .gap(6.0)
+                .center_y()
+                .radius(pal.radii.control)
+                .fill(pal.tint(pal.bg_mid, 0.72))
+                .border(1.0, pal.border_subtle)
+                .child(ui_icon(
+                    &icons::PHONE,
+                    12.5,
+                    if is_missed {
+                        pal.tint(pal.red, 0.82)
+                    } else {
+                        pal.fg_muted
+                    },
+                ))
+                .child(
+                    text(&msg.body)
+                        .font(TYPE_SUB)
+                        .color(pal.fg_muted)
+                        .selectable(true)
+                        .selection_color(pal.selection_color()),
+                )
+        }
         MessageKind::Emote => {
             let (room_bridge, _) = s.chat.effective_bridge_for_room(room_id);
             let clean_sender = strip_bridge_suffix(&msg.sender_name, room_bridge.as_ref());
             text(format!("* {clean_sender} {}", msg.body))
                 .font(TYPE_BODY)
                 .color(pal.fg_mid)
+                .max_w(720.0)
                 .wrap_anywhere()
                 .selectable(true)
+                .selection_color(pal.selection_color())
         }
         MessageKind::Text | MessageKind::Notice | MessageKind::StateSummary => {
             if msg.is_big_emoji {
                 return text(&msg.body)
                     .font(ui_style(30.0, 400.0))
                     .color(pal.fg)
-                    .selectable(true);
+                    .selectable(true)
+                    .selection_color(pal.selection_color());
             }
             if is_plain_fast_text(&msg.markdown_body) {
                 return text(&msg.markdown_body)
                     .font(TYPE_BODY)
                     .color(pal.fg)
+                    .max_w(720.0)
                     .wrap_anywhere()
-                    .selectable(true);
+                    .selectable(true)
+                    .selection_color(pal.selection_color());
             }
             build_markdown_block(s, &msg.event_id, &msg.markdown_body, pal, kit)
         }
@@ -230,32 +256,46 @@ pub(super) fn build_message_body(
 }
 
 fn build_image_body(s: &UiState, msg: &TimelineMessage, pal: &Palette, kit: &Rc<Kit>) -> El {
-    let max_w: f32 = if matches!(msg.kind, MessageKind::Sticker) {
-        180.0
-    } else {
-        440.0
-    };
-    let max_h: f32 = if matches!(msg.kind, MessageKind::Sticker) {
-        180.0
-    } else {
-        340.0
+    let is_sticker = matches!(msg.kind, MessageKind::Sticker);
+    let max_w: f32 = if is_sticker { 160.0 } else { 440.0 };
+    let max_h: f32 = if is_sticker { 160.0 } else { 340.0 };
+
+    let Some(mxc) = msg.media_mxc.as_deref() else {
+        return text(&msg.body)
+            .font(TYPE_SUB)
+            .color(pal.fg_muted)
+            .selectable(true)
+            .selection_color(pal.selection_color());
     };
 
-    let (disp_w, disp_h) = if let Some((w, h)) = msg.media_dims
-        && w > 0
-        && h > 0
-    {
+    let cache_key = UiState::media_cache_key(mxc, false);
+    let cached_img = s.loaded_images.get(&cache_key);
+    let decode_failed = cached_img.is_some_and(|im| im.error().is_some());
+    let is_failed = s.failed_media.contains(&cache_key) || decode_failed;
+
+    // Prefer real decoded image dimensions when Matrix metadata omitted w/h (eliminates letterboxing!)
+    let effective_dims = msg
+        .media_dims
+        .filter(|&(w, h)| w > 0 && h > 0)
+        .or_else(|| {
+            cached_img
+                .and_then(|im| im.size())
+                .map(|[w, h]| (w, h))
+                .filter(|&(w, h)| w > 0 && h > 0)
+        });
+    let (disp_w, disp_h) = if let Some((w, h)) = effective_dims {
         let scale = (max_w / w as f32).min(max_h / h as f32).min(1.0);
-        ((w as f32 * scale).max(80.0), (h as f32 * scale).max(60.0))
+        if is_sticker {
+            ((w as f32 * scale).max(64.0), (h as f32 * scale).max(64.0))
+        } else {
+            ((w as f32 * scale).max(80.0), (h as f32 * scale).max(60.0))
+        }
+    } else if is_sticker {
+        (144.0, 144.0)
     } else {
         (240.0, 160.0)
     };
 
-    let Some(mxc) = msg.media_mxc.as_deref() else {
-        return text(&msg.body).font(TYPE_SUB).color(pal.fg_muted);
-    };
-
-    let cache_key = UiState::media_cache_key(mxc, false);
     let mxc_open = mxc.to_owned();
     let enc = msg.media_encrypted;
     let keys = msg.media_keys.clone();
@@ -264,11 +304,7 @@ fn build_image_body(s: &UiState, msg: &TimelineMessage, pal: &Palette, kit: &Rc<
         .clone()
         .unwrap_or_else(|| "image.png".to_owned());
     let caption_opt = msg.media_caption.clone();
-    let dims = msg.media_dims;
-
-    let cached_img = s.loaded_images.get(&cache_key);
-    let decode_failed = cached_img.is_some_and(|im| im.error().is_some());
-    let is_failed = s.failed_media.contains(&cache_key) || decode_failed;
+    let dims = effective_dims;
 
     let image_el = if let Some(img) = cached_img
         && !decode_failed
@@ -276,12 +312,9 @@ fn build_image_body(s: &UiState, msg: &TimelineMessage, pal: &Palette, kit: &Rc<
         // Always mount `img.pixels()` once loaded (even while background decode is running)
         // so Rune subscribes to the image's live wake source and paints immediately on decode!
         let drag_key = cache_key.clone();
+        let decoded = img.size().is_some();
         let mut frame = el()
             .size(disp_w, disp_h)
-            .radius(pal.radii.card)
-            .clip_corners([pal.radii.card; 4])
-            .fill(pal.bg_mid)
-            .border(1.0, pal.border_subtle)
             .drag_out(move |st: &UiState| {
                 st.media_disk_paths
                     .get(&drag_key)
@@ -298,6 +331,22 @@ fn build_image_body(s: &UiState, msg: &TimelineMessage, pal: &Palette, kit: &Rc<
                 );
             })
             .pixels_fit(img.pixels(), SurfaceFit::Fit);
+
+        if is_sticker && decoded {
+            // Transparent stickers float cleanly on the timeline canvas without a dark box frame
+            frame = frame.fill(Color::TRANSPARENT);
+        } else if is_sticker {
+            frame = frame
+                .radius(pal.radii.card)
+                .clip_corners([pal.radii.card; 4])
+                .fill(pal.tint(pal.bg_mid, 0.5));
+        } else {
+            frame = frame
+                .radius(pal.radii.card)
+                .clip_corners([pal.radii.card; 4])
+                .fill(pal.bg_mid)
+                .border(1.0, pal.border_subtle);
+        }
 
         if img.size().is_none() {
             frame = frame.child(

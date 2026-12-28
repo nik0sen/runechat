@@ -349,7 +349,7 @@ pub(super) fn build_settings(
                     pal,
                     |st| {
                         st.chat.compact_mode = !st.chat.compact_mode;
-                        st.timeline_key_ver = st.timeline_key_ver.wrapping_add(1);
+                        st.timeline_prefix_ver = st.timeline_prefix_ver.wrapping_add(1);
                         let payload = st.chat.build_runechat_preferences_payload();
                         st.emit(UiAction::SaveRunechatPrefs { payload });
                     },
@@ -361,7 +361,7 @@ pub(super) fn build_settings(
                     pal,
                     |st| {
                         st.chat.show_state_events = !st.chat.show_state_events;
-                        st.timeline_key_ver = st.timeline_key_ver.wrapping_add(1);
+                        st.timeline_prefix_ver = st.timeline_prefix_ver.wrapping_add(1);
                         let payload = st.chat.build_runechat_preferences_payload();
                         st.emit(UiAction::SaveRunechatPrefs { payload });
                     },

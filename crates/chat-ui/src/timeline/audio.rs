@@ -21,7 +21,7 @@ use crate::state::{
     UiAction, UiState,
 };
 use crate::theme::{
-    Palette, TYPE_BADGE, TYPE_META,
+    Palette, TYPE_BADGE, TYPE_TIME,
     glass_card_accent,
 };
 
@@ -121,7 +121,7 @@ pub(super) fn build_audio_body(s: &UiState, msg: &TimelineMessage, pal: &Palette
     let waveform_track = el()
         .key(format!("wave-{}", msg.event_id))
         .grow(1.0)
-        .min_w(136.0)
+        .min_w(84.0)
         .h(28.0)
         .cursor(Cursor::Pointer)
         .fill(Color::TRANSPARENT)
@@ -189,6 +189,14 @@ pub(super) fn build_audio_body(s: &UiState, msg: &TimelineMessage, pal: &Palette
                 Phase::Move => {
                     st.audio_hover_x_live.set(frac);
                     if is_cur {
+                        // Visual scrub at 120fps without flooding SeekAudio on every pointer move;
+                        // commit the actual audio seek on release (Phase::Up).
+                        st.audio_progress_live.set(frac);
+                    }
+                    tx.live_only();
+                }
+                Phase::Up => {
+                    if is_cur {
                         st.audio_progress_live.set(frac);
                         st.emit(UiAction::SeekAudio {
                             event_id: eid_drag.clone(),
@@ -197,22 +205,15 @@ pub(super) fn build_audio_body(s: &UiState, msg: &TimelineMessage, pal: &Palette
                     }
                     tx.live_only();
                 }
-                Phase::Up => {
-                    tx.live_only();
-                }
             }
         });
 
     let time_str = if is_active && total_ms > 0 {
-        format!(
-            "{} / {}",
-            format_duration_ms(pos_ms),
-            format_duration_ms(total_ms)
-        )
+        format_duration_ms(pos_ms)
     } else if total_ms > 0 {
         format_duration_ms(total_ms)
     } else {
-        "Voice note".to_owned()
+        "0:00".to_owned()
     };
 
     let speed_label = if (s.audio.speed - 1.5).abs() < 0.05 {
@@ -352,17 +353,17 @@ pub(super) fn build_audio_body(s: &UiState, msg: &TimelineMessage, pal: &Palette
     }
 
     let time_el = el()
-        .min_w(if is_active { 66.0 } else { 32.0 })
+        .min_w(42.0)
         .child(if is_active {
             text(time_str)
-                .font(TYPE_META)
+                .font(TYPE_TIME)
                 .color(if is_playing { pal.fg } else { pal.fg_mid })
                 .live_text(&s.audio_time_live)
         } else {
-            text(time_str).font(TYPE_META).color(pal.fg_muted)
+            text(time_str).font(TYPE_TIME).color(pal.fg_muted)
         });
 
-    let inner = row()
+    let mut inner = row()
         .w_full()
         .max_w(356.0)
         .px(8.0)
@@ -372,30 +373,36 @@ pub(super) fn build_audio_body(s: &UiState, msg: &TimelineMessage, pal: &Palette
         .motion(motion::SNAP)
         .child(play_orb)
         .child(waveform_track)
-        .child(time_el)
-        .child(speed_btn)
-        .child(save_btn);
-
-    let mut player_card = glass_card_accent(inner, pal, accent, pal.radii.card, is_active);
-    if is_playing {
-        player_card = player_card.box_shadow(Shadow {
-            x: 0.0,
-            y: 6.0,
-            blur: 20.0,
-            spread: 0.0,
-            color: pal.tint(accent, if pal.dark { 0.14 } else { 0.10 }),
-            inset: false,
-        });
-    } else {
-        player_card = player_card.box_shadow(Shadow {
-            x: 0.0,
-            y: 3.0,
-            blur: 10.0,
-            spread: 0.0,
-            color: pal.tint(Color::BLACK, if pal.dark { 0.24 } else { 0.08 }),
-            inset: false,
-        });
+        .child(time_el);
+    if is_active || speed_boosted {
+        inner = inner.child(speed_btn);
     }
+    inner = inner.child(save_btn);
+
+    let player_card = if is_active {
+        let mut active_card = glass_card_accent(inner, pal, accent, pal.radii.card, true);
+        if is_playing {
+            active_card = active_card.box_shadow(Shadow {
+                x: 0.0,
+                y: 6.0,
+                blur: 20.0,
+                spread: 0.0,
+                color: pal.tint(accent, if pal.dark { 0.14 } else { 0.10 }),
+                inset: false,
+            });
+        }
+        active_card
+    } else {
+        // Matte surface matching sibling file/poll/location cards when idle (zero resting drop shadow)
+        let mut idle_card = inner
+            .radius(pal.radii.card)
+            .fill(pal.bg_mid)
+            .border(1.0, pal.border_subtle);
+        if pal.radii.card > 0.0 {
+            idle_card = idle_card.continuous_corners();
+        }
+        idle_card
+    };
 
     let mut out = col().w_full().min_w(0.0).gap(4.0).child(player_card);
     if is_active

@@ -1,41 +1,52 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.1
 // Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use chat_state::ComposerTarget;
 use rune::Tx;
 
-use super::{UiAction, UiState};
+use super::{HIGHLIGHT_WAKE, UiAction, UiState};
 
 impl UiState {
-    /// Selects `room_id` and scrolls to `event_id` without fighting `scroll_to_bottom` or hydration.
-    pub fn select_room_and_jump(&mut self, room_id: &str, event_id: &str, tx: &mut Tx) {
+    /// Jumps cleanly to `event_id` within `room_id`, centering it in `chat-scroll`, flashing
+    /// a 2s highlight (with timer wake), or paginating/fetching older history if unloaded.
+    pub fn jump_to_event_in_room(&mut self, room_id: &str, event_id: &str, tx: &mut Tx) {
         let switched = self.chat.selected_room_id.as_deref() != Some(room_id);
         if switched {
             self.select_room(room_id, tx);
         }
-        let already_present = self
+        let in_timeline = self
             .chat
             .rooms
             .get(room_id)
-            .is_some_and(|r| r.events_by_id.contains_key(event_id));
-        if already_present {
+            .is_some_and(|r| r.projected.iter().any(|m| m.event_id == event_id));
+        if in_timeline {
             self.pending_jump_event_id = None;
             self.highlight_event_id = Some((event_id.to_owned(), Instant::now()));
-            tx.scroll_into_view(event_id.to_owned());
+            tx.scroll_center_in("chat-scroll", event_id.to_owned());
+            tx.wake_after_key(HIGHLIGHT_WAKE, Duration::from_secs(2));
         } else {
             self.pending_jump_event_id = Some((room_id.to_owned(), event_id.to_owned()));
+            let requested_older = self.request_older_messages();
             if self.fetched_reply_ids.insert(event_id.to_owned()) {
                 self.emit(UiAction::FetchEvent {
                     room_id: room_id.to_owned(),
                     event_id: event_id.to_owned(),
                 });
             }
+            if requested_older {
+                self.set_toast_tx("Loading earlier message…", tx);
+            }
         }
     }
 
-    /// Completes any pending jump-to-event once room hydration/fetch brings the event into view.
+    /// Selects `room_id` and scrolls to `event_id` without fighting `scroll_to_bottom` or hydration.
+    pub fn select_room_and_jump(&mut self, room_id: &str, event_id: &str, tx: &mut Tx) {
+        self.jump_to_event_in_room(room_id, event_id, tx);
+    }
+
+    /// Completes any pending jump-to-event once room hydration/pagination brings the event into view.
     pub fn flush_pending_jump(&mut self, tx: &mut Tx) {
         let Some((rid, eid)) = self.pending_jump_event_id.clone() else {
             return;
@@ -52,7 +63,8 @@ impl UiState {
         {
             self.pending_jump_event_id = None;
             self.highlight_event_id = Some((eid.clone(), Instant::now()));
-            tx.scroll_into_view(eid);
+            tx.scroll_center_in("chat-scroll", eid);
+            tx.wake_after_key(HIGHLIGHT_WAKE, Duration::from_secs(2));
         }
     }
 
@@ -172,7 +184,8 @@ impl UiState {
         self.autocomplete_idx = 0;
         self.autocomplete_dismissed_text = None;
         self.scrolled_up = false;
-        self.timeline_key_ver = self.timeline_key_ver.wrapping_add(1);
+        self.room_mount_ver = self.room_mount_ver.wrapping_add(1);
+        self.timeline_prefix_ver = self.timeline_prefix_ver.wrapping_add(1);
 
         // Restore draft & staged attachments for newly selected room
         let next_draft = self.chat.drafts.get(room_id).cloned().unwrap_or_default();

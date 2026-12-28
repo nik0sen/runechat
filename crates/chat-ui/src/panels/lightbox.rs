@@ -225,7 +225,15 @@ pub fn build_lightbox(
                             .backdrop_blur(BackdropBlur::new(14.0))
                             .fill(pal.tint(pal.bg_sidebar, 0.86))
                             .border(1.0, pal.border_subtle)
-                            .child(text(cap).font(TYPE_SUB).color(pal.fg).wrap().max_lines(3)),
+                            .child(
+                                text(cap)
+                                    .font(TYPE_SUB)
+                                    .color(pal.fg)
+                                    .wrap()
+                                    .max_lines(4)
+                                    .selectable(true)
+                                    .selection_color(pal.selection_color()),
+                            ),
                     ),
             );
         }

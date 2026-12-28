@@ -314,6 +314,16 @@ pub(super) fn handle_autocomplete_key(st: &mut UiState, ev: &KeyEvent, tx: &mut 
             Key::Tab | Key::Enter if !ev.mods.shift => {
                 let idx = st.autocomplete_idx.min(n - 1);
                 let cand = ac.items[idx].clone();
+                // Allow Enter to submit exact zero-arg commands (`/shrug`, `!wa help`, etc.)
+                // instead of trapping the user in an infinite autocomplete loop.
+                if ev.key == Key::Enter
+                    && cand.replace_prefix.is_none()
+                    && st.composer_edit.text.trim() == cand.replacement.trim()
+                {
+                    st.autocomplete_dismissed_text = Some(st.composer_edit.text.clone());
+                    st.autocomplete_idx = 0;
+                    return false;
+                }
                 apply_autocomplete_candidate(st, &cand, tx);
                 return true;
             }

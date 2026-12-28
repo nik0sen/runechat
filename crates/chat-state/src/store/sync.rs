@@ -470,7 +470,7 @@ impl ChatState {
         let mut prev_sender: Option<String> = None;
         let mut prev_ts = 0;
         let mut prev_date = String::new();
-        for ev in thread_events {
+        for (idx, ev) in thread_events.into_iter().enumerate() {
             let msg = room.project_single_event(
                 ev,
                 ev.timeline_rowid,
@@ -480,14 +480,18 @@ impl ChatState {
                 &empty_ended,
                 &empty_receipts,
                 &empty_pinned,
-                prev_sender.as_deref(),
+                if idx <= 1 { None } else { prev_sender.as_deref() },
                 prev_ts,
                 &prev_date,
                 today,
             );
             prev_date = msg.date_label.clone();
-            prev_sender = Some(msg.sender.clone());
-            prev_ts = msg.timestamp;
+            if idx == 0 || matches!(msg.kind, MessageKind::StateSummary | MessageKind::CallNotice) {
+                prev_sender = None;
+            } else {
+                prev_sender = Some(msg.sender.clone());
+                prev_ts = msg.timestamp;
+            }
             out.push(msg);
         }
         self.thread.messages = out;

@@ -34,7 +34,14 @@ use crate::theme::{
 };
 
 
-pub fn build_active_modal(s: &UiState, modal: &ActiveModal, pal: &Palette, kit: &Kit) -> El {
+pub fn build_active_modal(
+    s: &UiState,
+    modal: &ActiveModal,
+    pal: &Palette,
+    kit: &Kit,
+    win_w: f32,
+    win_h: f32,
+) -> El {
     let is_context_menu = matches!(
         modal,
         ActiveModal::MessageMenu { .. }
@@ -44,9 +51,11 @@ pub fn build_active_modal(s: &UiState, modal: &ActiveModal, pal: &Palette, kit: 
     let card = match modal {
         ActiveModal::EmojiPicker { target } => build_emoji_picker(s, target, pal, kit),
         ActiveModal::GifPicker => build_gif_picker(s, pal, kit),
-        ActiveModal::MessageMenu { room_id, event_id } => {
-            build_message_menu(s, room_id, event_id, pal)
-        }
+        ActiveModal::MessageMenu {
+            room_id,
+            event_id,
+            selected_text,
+        } => build_message_menu(s, room_id, event_id, selected_text.as_deref(), pal),
         ActiveModal::RoomMenu { room_id } => build_room_menu(s, room_id, pal),
         ActiveModal::ForwardMessage {
             from_room_id,
@@ -83,10 +92,18 @@ pub fn build_active_modal(s: &UiState, modal: &ActiveModal, pal: &Palette, kit: 
         }
     };
 
-    // Anchor right-click context menus near the pointer (clamped safely inside the viewport)
+    // Anchor right-click context menus near the pointer (clamped dynamically to live viewport)
     if is_context_menu && let Some([ax, ay]) = s.context_anchor {
-        let left = (ax).clamp(12.0, (s.window_width - 330.0).max(12.0));
-        let top = (ay).clamp(12.0, 320.0);
+        let vw = if win_w > 0.0 { win_w } else { s.window_width };
+        let vh = if win_h > 0.0 { win_h } else { 820.0 };
+        let menu_w = 290.0;
+        let menu_h = 370.0;
+        let left = ax.clamp(12.0, (vw - menu_w - 12.0).max(12.0));
+        let top = if ay + menu_h > vh - 12.0 {
+            (ay - menu_h).clamp(12.0, (vh - menu_h - 12.0).max(12.0))
+        } else {
+            ay.clamp(12.0, (vh - menu_h - 12.0).max(12.0))
+        };
         return el()
             .key("active-modal-backdrop")
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))

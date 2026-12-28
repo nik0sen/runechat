@@ -30,10 +30,14 @@ pub const fn mono_style(size: f32, weight: f32) -> TextStyle {
 
 pub const TYPE_TITLE: TextStyle = TextStyle::new(15.5, 650.0).family(FONT_UI).tracking(-0.2);
 pub const TYPE_ROOM: TextStyle = TextStyle::new(13.5, 600.0).family(FONT_UI).tracking(-0.1);
-pub const TYPE_BODY: TextStyle = TextStyle::new(13.5, 450.0).family(FONT_UI);
-pub const TYPE_SENDER: TextStyle = TextStyle::new(13.0, 650.0).family(FONT_UI);
+pub const TYPE_BODY: TextStyle = TextStyle::new(13.5, 400.0).family(FONT_UI);
+pub const TYPE_SENDER: TextStyle = TextStyle::new(13.5, 650.0).family(FONT_UI).tracking(-0.1);
 pub const TYPE_SUB: TextStyle = TextStyle::new(12.0, 450.0).family(FONT_UI);
+pub const TYPE_CAPTION: TextStyle = TextStyle::new(11.0, 500.0).family(FONT_UI);
 pub const TYPE_META: TextStyle = TextStyle::new(11.0, 500.0)
+    .family(FONT_MONO)
+    .features("'tnum' 1");
+pub const TYPE_TIME: TextStyle = TextStyle::new(10.5, 450.0)
     .family(FONT_MONO)
     .features("'tnum' 1");
 pub const TYPE_BADGE: TextStyle = TextStyle::new(10.0, 700.0)
@@ -465,21 +469,29 @@ impl Palette {
         }
     }
 
+    /// High-contrast, theme-aware text selection highlight used uniformly across
+    /// plain text, Markdown blocks, threads, and floating PiP bubble cards.
+    #[inline]
+    pub fn selection_color(&self) -> Color {
+        self.tint(self.accent, if self.dark { 0.32 } else { 0.28 })
+    }
+
+    /// Subtle brightening hover fill for buttons resting on `bg_elevated` surfaces
+    /// (avoids dark-mode inversion against `border_subtle`).
+    #[inline]
+    pub fn hover_elevated(&self) -> Color {
+        self.tint(self.fg, if self.dark { 0.12 } else { 0.08 })
+    }
+
     pub fn sender_color(&self, seed: &str) -> Color {
         let mut h: u64 = 0xcbf29ce484222325;
         for b in seed.bytes() {
             h ^= u64::from(b);
             h = h.wrapping_mul(0x100000001b3);
         }
-        let choices = [
-            self.blue,
-            self.green,
-            self.orange,
-            self.purple,
-            self.red,
-            self.yellow,
-        ];
-        choices[(h as usize) % choices.len()]
+        // Keep red (error/danger) and yellow (unread/accent) out of random group sender hues
+        let choices = [self.blue, self.green, self.orange, self.purple];
+        self.tint(choices[(h as usize) % choices.len()], 0.92)
     }
 
     pub fn bridge_color(&self, bridge: &BridgeKind) -> Color {

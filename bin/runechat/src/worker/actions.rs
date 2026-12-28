@@ -116,10 +116,11 @@ pub(super) async fn handle_action(
             max_timeline_id,
         } => match client.paginate(&room_id, max_timeline_id, 50).await {
             Ok(resp) => {
-                handle.update(move |st, _| {
+                handle.update(move |st, tx| {
                     st.chat.apply_paginate(&room_id, resp);
                     if st.chat.selected_room_id.as_deref() == Some(room_id.as_str()) {
-                        st.timeline_key_ver = st.timeline_key_ver.wrapping_add(1);
+                        st.timeline_prefix_ver = st.timeline_prefix_ver.wrapping_add(1);
+                        st.flush_pending_jump(tx);
                     }
                     st.queue_visible_media();
                     if st.bubbles.expanded_room_id.as_deref() == Some(room_id.as_str()) {

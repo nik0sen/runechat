@@ -20,7 +20,8 @@ use crate::icons::{self, ui_icon};
 use crate::shaders::voice_record_wave_shader;
 use crate::state::{EmojiPickerTarget, UiAction, UiState};
 use crate::theme::{
-    Palette, TYPE_BADGE, TYPE_BODY, TYPE_META, TYPE_SUB, glass_card_accent, mono_style, ui_style,
+    Palette, TYPE_BADGE, TYPE_BODY, TYPE_CAPTION, TYPE_META, TYPE_SUB, glass_card_accent,
+    mono_style, ui_style,
 };
 
 
@@ -86,7 +87,7 @@ pub fn build_composer(s: &UiState, room: &RoomState, pal: &Palette) -> El {
         wrap = wrap.child(
             row()
                 .px(4.0)
-                .child(text(label).font(TYPE_META).color(pal.blue)),
+                .child(text(label).font(TYPE_CAPTION).color(pal.fg_muted)),
         );
     }
 
@@ -127,8 +128,9 @@ pub fn build_composer(s: &UiState, room: &RoomState, pal: &Palette) -> El {
                             .center()
                             .radius(pal.radii.micro)
                             .hover_fill(pal.bg_elevated)
-                            .on_press(|st: &mut UiState| {
+                            .on_press(|st: &mut UiState, tx: &mut Tx| {
                                 st.cancel_composer_target();
+                                tx.focus("composer-input", false);
                             })
                             .child(ui_icon(&icons::X, 13.0, pal.fg_muted)),
                     ),
@@ -161,8 +163,9 @@ pub fn build_composer(s: &UiState, room: &RoomState, pal: &Palette) -> El {
                             .center()
                             .radius(pal.radii.micro)
                             .hover_fill(pal.bg_elevated)
-                            .on_press(|st: &mut UiState| {
+                            .on_press(|st: &mut UiState, tx: &mut Tx| {
                                 st.cancel_composer_target();
+                                tx.focus("composer-input", false);
                             })
                             .child(ui_icon(&icons::X, 13.0, pal.fg_muted)),
                     ),

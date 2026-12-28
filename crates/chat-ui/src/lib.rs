@@ -25,11 +25,12 @@ pub use bubbles::{
     save_bubble_settings_sync,
 };
 pub use state::{
-    ActionSink, ActiveModal, AudioPlaybackUi, EmojiPickerTarget, GIF_DEBOUNCE_WAKE, GifItem,
-    GifPickerState, GifTab, InlineVideoPlayer, LightboxState, MediaFilter, MemberInspectState,
-    NewChatTab, OrganizeTab, RightDrawerTab, RoomInfoSection, SIDEBAR_COMPACT_THRESHOLD,
-    SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, SPACES_RAIL_WIDTH, SettingsTab,
-    TOAST_WAKE, UiAction, UiState, VIDEO_TICK_WAKE, VideoLightboxState, VoiceRecordingUi,
+    ActionSink, ActiveModal, AudioPlaybackUi, DRAWER_WIDTH, EmojiPickerTarget, GIF_DEBOUNCE_WAKE,
+    GifItem, GifPickerState, GifTab, HIGHLIGHT_WAKE, InlineVideoPlayer, LightboxState, MediaFilter,
+    MemberInspectState, NewChatTab, OrganizeTab, RightDrawerTab, RoomInfoSection,
+    SIDEBAR_COMPACT_THRESHOLD, SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN,
+    SPACES_RAIL_WIDTH, SettingsTab, TOAST_WAKE, UiAction, UiState, VIDEO_TICK_WAKE,
+    VideoLightboxState, VoiceRecordingUi,
 };
 pub use theme::{CornerStyle, MonokaiVariant, Palette, ThemeConfig};
 
@@ -202,6 +203,10 @@ pub fn handle_key_capture(s: &mut UiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             tx.focus("composer-input", false);
             return true;
         }
+        if tx.text_selection().is_some() {
+            tx.clear_text_selection();
+            return true;
+        }
     }
 
     false
@@ -275,7 +280,7 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
     if show_sidebar {
         let drawer_reserve =
             if s.right_drawer != RightDrawerTab::None && (win_w == 0.0 || win_w >= 640.0) {
-                320.0
+                DRAWER_WIDTH
             } else {
                 0.0
             };
@@ -345,7 +350,9 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
         root = root.child(panels::build_quick_switcher(s, &pal, &kit));
     }
     if let Some(modal) = &s.active_modal {
-        root = root.child(modals::build_active_modal(s, modal, &pal, &kit));
+        root = root.child(modals::build_active_modal(
+            s, modal, &pal, &kit, win_w, win_h,
+        ));
     }
     if let Some(lb) = &s.lightbox {
         root = root.child(panels::build_lightbox(

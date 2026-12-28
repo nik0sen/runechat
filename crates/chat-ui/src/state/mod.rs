@@ -31,8 +31,10 @@ use persistence::{load_drafts, load_gif_favorites, load_layout_prefs};
 pub const TOAST_WAKE: WakeKey = WakeKey::new(1);
 pub const GIF_DEBOUNCE_WAKE: WakeKey = WakeKey::new(2);
 pub const VIDEO_TICK_WAKE: WakeKey = WakeKey::new(3);
+pub const HIGHLIGHT_WAKE: WakeKey = WakeKey::new(4);
 
 pub const SPACES_RAIL_WIDTH: f32 = 52.0;
+pub const DRAWER_WIDTH: f32 = 340.0;
 pub const SIDEBAR_WIDTH_DEFAULT: f32 = 264.0;
 pub const SIDEBAR_WIDTH_MIN: f32 = 176.0;
 pub const SIDEBAR_WIDTH_MAX: f32 = 460.0;
@@ -156,7 +158,10 @@ pub struct UiState {
     pub lightbox_zoom: ImageZoom,
     pub pending_jump_event_id: Option<(String, String)>,
     pub highlight_event_id: Option<(String, Instant)>,
-    pub timeline_key_ver: u64,
+    /// Bumped only when switching rooms (remounts `timeline-stack` cleanly at bottom).
+    pub room_mount_ver: u64,
+    /// Bumped when timeline prefix/order mutates (prepend, reset, send-confirm) without remounting scroll!
+    pub timeline_prefix_ver: u64,
     pub last_typing_sent: Option<Instant>,
     pub copied_key: Option<String>,
     toast: Option<String>,
@@ -271,7 +276,8 @@ impl UiState {
             lightbox_zoom: ImageZoom::new(),
             pending_jump_event_id: None,
             highlight_event_id: None,
-            timeline_key_ver: 1,
+            room_mount_ver: 1,
+            timeline_prefix_ver: 1,
             last_typing_sent: None,
             copied_key: None,
             toast: None,

@@ -84,6 +84,14 @@ fn main() {
                     .filter(|r| r.has_numeric_unread())
                     .map(|r| r.meta.room_id.clone())
             {
+                let own_uid = st.chat.client_state.user_id.clone();
+                if let Some(room) = st.chat.rooms.get_mut(&rid)
+                    && room.unread_divider_event_id.is_none()
+                    && room.fully_read_event_id.is_some()
+                {
+                    room.unread_divider_event_id = room.fully_read_event_id.clone();
+                    room.rebuild_projection(&own_uid);
+                }
                 st.mark_room_read(&rid, Some(tx));
                 marked = true;
             }

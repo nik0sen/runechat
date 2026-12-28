@@ -157,7 +157,13 @@ pub(super) async fn run_server_event_bridge(
                             .filter(|(_, sr)| sr.dismiss_notifications)
                             .map(|(rid, _)| rid.clone())
                             .collect();
+                        let sync_reset_active = active_before.as_deref().is_some_and(|rid| {
+                            sync.rooms.get(rid).is_some_and(|sr| sr.reset)
+                        });
                         let alerts = st.chat.apply_sync_complete(*sync);
+                        if sync_reset_active {
+                            st.timeline_prefix_ver = st.timeline_prefix_ver.wrapping_add(1);
+                        }
                         st.sync_sidebar_width_from_prefs();
                         st.sync_bubbles_from_matrix_prefs();
                         st.prune_left_bubble_rooms(&left_rids);
@@ -184,7 +190,7 @@ pub(super) async fn run_server_event_bridge(
                             st.chat.selected_room_id.as_deref() == Some(sc.event.room_id.as_str());
                         st.chat.apply_send_complete(*sc);
                         if is_active {
-                            st.timeline_key_ver = st.timeline_key_ver.wrapping_add(1);
+                            st.timeline_prefix_ver = st.timeline_prefix_ver.wrapping_add(1);
                         }
                         needs_media_scan = true;
                         changed = true;

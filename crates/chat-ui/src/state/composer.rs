@@ -438,6 +438,7 @@ impl UiState {
         };
         let last_own = room.projected.iter().rev().find(|m| {
             m.is_own
+                && !m.event_id.starts_with('~')
                 && matches!(
                     m.kind,
                     chat_state::MessageKind::Text
@@ -460,7 +461,14 @@ impl UiState {
             let was_edit = matches!(self.chat.composer_target, ComposerTarget::Edit { .. });
             self.chat.composer_target = ComposerTarget::Normal;
             if was_edit {
-                self.composer_edit.replace_text(String::new());
+                let restored = self
+                    .chat
+                    .selected_room_id
+                    .as_deref()
+                    .and_then(|rid| self.chat.drafts.get(rid))
+                    .cloned()
+                    .unwrap_or_default();
+                self.composer_edit.replace_text(restored);
             }
             return true;
         }

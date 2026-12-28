@@ -481,7 +481,11 @@ impl UiState {
         };
         let non_empty = !self.composer_edit.text.trim().is_empty();
         if !non_empty {
-            if self.last_typing_sent.is_some() {
+            if self
+                .last_typing_sent
+                .as_ref()
+                .is_some_and(|(rid, _)| rid == &room_id)
+            {
                 self.last_typing_sent = None;
                 self.emit(UiAction::SetTyping {
                     room_id,
@@ -491,11 +495,11 @@ impl UiState {
             return;
         }
         let now = Instant::now();
-        let should_send = self
-            .last_typing_sent
-            .is_none_or(|prev| now.duration_since(prev).as_secs() >= 4);
+        let should_send = self.last_typing_sent.as_ref().is_none_or(|(rid, prev)| {
+            rid != &room_id || now.duration_since(*prev).as_secs() >= 8
+        });
         if should_send {
-            self.last_typing_sent = Some(now);
+            self.last_typing_sent = Some((room_id.clone(), now));
             self.emit(UiAction::SetTyping {
                 room_id,
                 active: true,

@@ -72,15 +72,23 @@ pub(super) fn build_settings(
                         .child(kv_row("Device ID", &cs.device_id, pal))
                         .child(kv_row(
                             "Sync Status",
-                            &format!(
-                                "{} · {} rooms loaded",
-                                if s.chat.sync_status.kind.is_empty() {
+                            &{
+                                let kind = if s.chat.sync_status.kind.is_empty() {
                                     "ok"
                                 } else {
-                                    &s.chat.sync_status.kind
-                                },
-                                s.chat.rooms.len()
-                            ),
+                                    s.chat.sync_status.kind.as_str()
+                                };
+                                if !s.chat.sync_status.error.is_empty() {
+                                    format!(
+                                        "{kind} (attempts: {}) · {} · {} rooms",
+                                        s.chat.sync_status.error_count,
+                                        s.chat.sync_status.error,
+                                        s.chat.rooms.len()
+                                    )
+                                } else {
+                                    format!("{kind} · {} rooms loaded", s.chat.rooms.len())
+                                }
+                            },
                             pal,
                         )),
                 )

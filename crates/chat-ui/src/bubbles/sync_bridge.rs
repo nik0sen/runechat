@@ -182,6 +182,17 @@ impl UiState {
             mentions: None,
             attachments: Vec::new(),
         });
+        if self
+            .last_typing_sent
+            .as_ref()
+            .is_some_and(|(rid, _)| rid == room_id)
+        {
+            self.last_typing_sent = None;
+        }
+        self.emit(UiAction::SetTyping {
+            room_id: room_id.to_owned(),
+            active: false,
+        });
         self.bubbles.bump();
         self.sync_bubble_overlays(true);
     }
@@ -213,17 +224,32 @@ impl UiState {
     }
 
     pub fn update_bubble_draft(&mut self, room_id: &str, text: String) {
+        let non_empty = !text.trim().is_empty();
         if text.is_empty() {
             self.chat.drafts.remove(room_id);
         } else {
             self.chat.drafts.insert(room_id.to_owned(), text);
         }
+        if !non_empty {
+            if self
+                .last_typing_sent
+                .as_ref()
+                .is_some_and(|(rid, _)| rid == room_id)
+            {
+                self.last_typing_sent = None;
+                self.emit(UiAction::SetTyping {
+                    room_id: room_id.to_owned(),
+                    active: false,
+                });
+            }
+            return;
+        }
         // Keep typing indicator alive while typing in PiP composer
-        let send_typing = self
-            .last_typing_sent
-            .is_none_or(|t| t.elapsed() >= Duration::from_secs(4));
+        let send_typing = self.last_typing_sent.as_ref().is_none_or(|(rid, t)| {
+            rid != room_id || t.elapsed() >= Duration::from_secs(8)
+        });
         if send_typing {
-            self.last_typing_sent = Some(Instant::now());
+            self.last_typing_sent = Some((room_id.to_owned(), Instant::now()));
             self.emit(UiAction::SetTyping {
                 room_id: room_id.to_owned(),
                 active: true,
@@ -432,20 +458,11 @@ impl UiState {
                 room.meta.unread_notifications.hash(&mut h);
                 room.meta.unread_messages.hash(&mut h);
                 room.projected.len().hash(&mut h);
+                room.max_other_read_projected_index(&self.chat.client_state.user_id)
+                    .hash(&mut h);
                 let start = room.projected.len().saturating_sub(MAX_CARD_MESSAGES);
                 for msg in &room.projected[start..] {
-                    msg.event_id.hash(&mut h);
-                    msg.body.hash(&mut h);
-                    msg.is_edited.hash(&mut h);
-                    msg.is_pending.hash(&mut h);
-                    msg.send_error.hash(&mut h);
-                    msg.reactions.len().hash(&mut h);
-                    for rx in &msg.reactions {
-                        rx.key.hash(&mut h);
-                        rx.count.hash(&mut h);
-                        rx.own_event_id.is_some().hash(&mut h);
-                    }
-                    msg.read_by.is_empty().hash(&mut h);
+                    msg.revision.hash(&mut h);
                     self.is_media_ready(msg.media_mxc.as_deref(), false).hash(&mut h);
                     self.is_media_ready(msg.sender_avatar.as_deref(), true).hash(&mut h);
                     if self.audio.active_event_id.as_deref() == Some(msg.event_id.as_str()) {

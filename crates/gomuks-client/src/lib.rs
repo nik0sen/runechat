@@ -93,4 +93,27 @@ mod tests {
         assert_eq!(ev.media_dimensions(), Some((800, 600)));
         assert_eq!(ev.media_size(), Some(4096));
     }
+
+    #[test]
+    fn go_null_map_values_and_slices_deserialize_cleanly() {
+        let sync: SyncComplete = serde_json::from_value(json!({
+            "space_edges": { "!sp:ex": null },
+            "invited_rooms": [{ "room_id": "!inv:ex", "invite_state": null }],
+            "rooms": {
+                "!r:ex": {
+                    "receipts": { "$e1": null },
+                    "events": [{
+                        "rowid": 1,
+                        "event_id": "$e1",
+                        "own_reactions": { "👍": null }
+                    }]
+                }
+            }
+        }))
+        .unwrap();
+        assert_eq!(sync.space_edges["!sp:ex"].len(), 0);
+        assert_eq!(sync.invited_rooms[0].invite_state.len(), 0);
+        assert_eq!(sync.rooms["!r:ex"].receipts["$e1"].len(), 0);
+        assert_eq!(sync.rooms["!r:ex"].events[0].own_reactions["👍"].len(), 0);
+    }
 }

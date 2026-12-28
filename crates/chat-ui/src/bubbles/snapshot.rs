@@ -210,18 +210,20 @@ impl UiState {
             .filter(|im| im.error().is_none())
             .cloned();
 
-        let filtered: Vec<&chat_state::TimelineMessage> = room
+        let max_other_read = room.max_other_read_projected_index(&self.chat.client_state.user_id);
+        let filtered: Vec<(usize, &chat_state::TimelineMessage)> = room
             .projected
             .iter()
-            .filter(|m| !matches!(m.kind, MessageKind::StateSummary))
+            .enumerate()
+            .filter(|(_, m)| !matches!(m.kind, MessageKind::StateSummary))
             .collect();
         let slice_start = filtered.len().saturating_sub(MAX_CARD_MESSAGES);
         let tail = &filtered[slice_start..];
         let mut messages = Vec::with_capacity(tail.len());
-        for (i, msg) in tail.iter().enumerate() {
+        for (i, &(proj_idx, msg)) in tail.iter().enumerate() {
             let last_in_group = tail
                 .get(i + 1)
-                .is_none_or(|next| !next.grouped_with_prev || next.sender != msg.sender);
+                .is_none_or(|(_, next)| !next.grouped_with_prev || next.sender != msg.sender);
             let sender_avatar = msg
                 .sender_avatar
                 .as_deref()
@@ -239,6 +241,8 @@ impl UiState {
             };
             let is_audio_active = self.audio.active_event_id.as_deref() == Some(msg.event_id.as_str());
             let is_audio_playing = is_audio_active && self.audio.playing;
+            let is_read_by_other = !msg.read_by.is_empty()
+                || (msg.is_own && max_other_read.is_some_and(|max_i| proj_idx <= max_i));
             messages.push(BubbleMessageSnapshot {
                 event_id: msg.event_id.clone(),
                 sender: msg.sender.clone(),
@@ -262,7 +266,7 @@ impl UiState {
                 media_duration_ms: msg.audio_duration_ms,
                 reply_to: msg.reply_to.clone(),
                 reactions: msg.reactions.clone(),
-                is_read_by_other: !msg.read_by.is_empty(),
+                is_read_by_other,
                 is_redacted: matches!(msg.kind, MessageKind::Redacted),
                 is_edited: msg.is_edited,
                 is_pending_send: msg.is_pending,

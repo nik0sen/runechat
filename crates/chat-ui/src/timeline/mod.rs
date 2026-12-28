@@ -18,6 +18,7 @@ use self::row::build_message_row_opts;
 use std::rc::Rc;
 
 use chat_state::{MessageKind, TimelineMessage, strip_bridge_suffix};
+use gomuks_client::ConnectionStatus;
 use rune::{
     BackdropBlur, Color, El, GrowthSpec,
     PlayerState, ScrollFade, ScrollSpec, Shadow, Transition, Tx,
@@ -27,7 +28,7 @@ use rune_kit::{Kit, ScrollBar, Spinner};
 
 use crate::icons::{self, ui_icon};
 use crate::state::{
-    DRAWER_WIDTH, RightDrawerTab, RoomInfoSection, UiState,
+    DRAWER_WIDTH, RightDrawerTab, RoomInfoSection, UiAction, UiState,
 };
 use crate::theme::{
     Palette, TYPE_CAPTION, TYPE_SUB, ui_style,
@@ -369,9 +370,9 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
                 }
             },
         )
-        // Prefix version bumps on room switch / prepend / reset / send-confirm without remounting scroll!
-        .virtual_rows_version((s.timeline_prefix_ver, show_state))
-        .virtual_rows_prefix_version((s.timeline_prefix_ver, show_state))
+        // Prefix version bumps on room switch / prepend / reset / send-confirm / out-of-order / shrink without remounting scroll!
+        .virtual_rows_version((s.timeline_prefix_ver, room.prefix_revision, show_state))
+        .virtual_rows_prefix_version((s.timeline_prefix_ver, room.prefix_revision, show_state))
         .virtual_rows_append_only()
         .on_visible_rows(|st: &mut UiState, range| {
             st.queue_media_for_visible_messages(range);
@@ -526,6 +527,8 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
 
     let composer = crate::composer::build_composer(s, room, pal);
 
+    let sync_banner = build_sync_status_banner(s, pal);
+
     let mut pane = col()
         .key("chat-pane")
         .grow(1.0)
@@ -541,6 +544,7 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
             st.stage_attachment_paths(files);
         })
         .child(header)
+        .children(sync_banner)
         .child(pinned_bar)
         .child(timeline_stack)
         .child(composer);
@@ -659,6 +663,99 @@ fn build_pinned_bar(s: &UiState, room: &chat_state::RoomState, pal: &Palette) ->
                 })
                 .child(ui_icon(&icons::X, 12.0, pal.fg_muted)),
         );
+
+    Some(bar)
+}
+
+fn build_sync_status_banner(s: &UiState, pal: &Palette) -> Option<El> {
+    let (accent, headline, detail, show_retry) = match &s.chat.connection {
+        ConnectionStatus::Connecting => (
+            pal.yellow,
+            "Reconnecting to gomuks…".to_owned(),
+            String::new(),
+            false,
+        ),
+        ConnectionStatus::Reconnecting(reason) => (
+            pal.red,
+            "Disconnected from gomuks · reconnecting…".to_owned(),
+            reason.clone(),
+            false,
+        ),
+        ConnectionStatus::Connected => match s.chat.sync_status.kind.as_str() {
+            "permanently-failed" => (
+                pal.red,
+                "Matrix sync stopped".to_owned(),
+                s.chat.sync_status.error.clone(),
+                true,
+            ),
+            "erroring" | "error" if s.chat.sync_status.error_count >= 2 => {
+                let title = format!(
+                    "Sync offline · retrying (attempt {})",
+                    s.chat.sync_status.error_count
+                );
+                (pal.red, title, s.chat.sync_status.error.clone(), true)
+            }
+            _ => return None,
+        },
+    };
+
+    let mut content = row()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(8.0)
+        .center_y()
+        .child(
+            el().size(7.5, 7.5)
+                .radius(3.75)
+                .fill(accent),
+        )
+        .child(
+            text(headline)
+                .font(ui_style(12.0, 600.0))
+                .color(pal.fg),
+        );
+    if !detail.is_empty() {
+        content = content.child(
+            text(detail)
+                .font(TYPE_CAPTION)
+                .color(pal.fg_muted)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        );
+    }
+
+    let mut bar = row()
+        .key("sync-status-banner")
+        .w_full()
+        .h(34.0)
+        .px(12.0)
+        .gap(8.0)
+        .center_y()
+        .fill(pal.tint(accent, 0.10))
+        .border_sides([0.0, 0.0, 1.0, 0.0], pal.tint(accent, 0.28))
+        .child(content);
+
+    if show_retry {
+        bar = bar.child(
+            el().key("sync-retry-btn")
+                .px(9.0)
+                .py(3.5)
+                .radius(pal.radii.control)
+                .fill(pal.tint(accent, 0.18))
+                .hover_fill(pal.tint(accent, 0.30))
+                .border(1.0, pal.tint(accent, 0.40))
+                .help("Reset network connections & retry Matrix sync now")
+                .on_press(|st: &mut UiState| {
+                    st.emit(UiAction::ResetNetwork { silent: false });
+                })
+                .child(
+                    text("Retry now")
+                        .font(ui_style(11.5, 600.0))
+                        .color(pal.fg),
+                ),
+        );
+    }
 
     Some(bar)
 }

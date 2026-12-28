@@ -32,12 +32,22 @@ pub fn build_spaces_rail(s: &UiState, pal: &Palette) -> El {
 
     let (sync_dot_color, sync_label) = match &s.chat.connection {
         ConnectionStatus::Connected => match s.chat.sync_status.kind.as_str() {
-            "ok" | "" => (pal.green, "Connected & synced"),
-            "waiting" => (pal.yellow, "Syncing…"),
-            _ => (pal.red, "Sync error"),
+            "ok" | "" => (pal.green, "Connected & synced".to_owned()),
+            "waiting" => (pal.yellow, "Syncing…".to_owned()),
+            _ => {
+                let detail = if s.chat.sync_status.error.is_empty() {
+                    format!("Sync error ({})", s.chat.sync_status.error_count)
+                } else {
+                    format!(
+                        "Sync error ({}): {}",
+                        s.chat.sync_status.error_count, s.chat.sync_status.error
+                    )
+                };
+                (pal.red, detail)
+            }
         },
-        ConnectionStatus::Connecting => (pal.yellow, "Connecting…"),
-        ConnectionStatus::Reconnecting(_) => (pal.red, "Reconnecting…"),
+        ConnectionStatus::Connecting => (pal.yellow, "Connecting…".to_owned()),
+        ConnectionStatus::Reconnecting(_) => (pal.red, "Reconnecting…".to_owned()),
     };
 
     let mut rail = col()

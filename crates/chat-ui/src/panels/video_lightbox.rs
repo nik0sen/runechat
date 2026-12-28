@@ -482,7 +482,8 @@ pub fn build_video_lightbox(
 
     el().key("video-lightbox-backdrop")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(pal.tint(Color::BLACK, 0.86))
+        .backdrop_blur(BackdropBlur::new(10.0))
+        .fill(pal.tint(Color::BLACK, 0.84))
         .center()
         .transition(Transition::opacity())
         .raise()

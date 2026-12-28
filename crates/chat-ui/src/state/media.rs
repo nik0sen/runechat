@@ -337,6 +337,11 @@ impl UiState {
             if let Some(av) = &msg.sender_avatar {
                 to_fetch.push((av.clone(), false, true, None));
             }
+            for rr in msg.read_by.iter().take(5) {
+                if let Some(av) = &rr.avatar_mxc {
+                    to_fetch.push((av.clone(), false, true, None));
+                }
+            }
             if matches!(
                 msg.kind,
                 chat_state::MessageKind::Image | chat_state::MessageKind::Sticker

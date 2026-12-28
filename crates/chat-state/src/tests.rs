@@ -196,13 +196,22 @@ fn poll_votes_and_receipts_project_cleanly() {
     let mut receipts = HashMap::new();
     receipts.insert(
         "$poll1".into(),
-        vec![Receipt {
-            user_id: "@alice:ex".into(),
-            receipt_type: "m.read".into(),
-            thread_id: String::new(),
-            event_id: "$poll1".into(),
-            timestamp: 1735000090000,
-        }],
+        vec![
+            Receipt {
+                user_id: "@alice:ex".into(),
+                receipt_type: "m.read".into(),
+                thread_id: String::new(),
+                event_id: "$poll1".into(),
+                timestamp: 1735000080000,
+            },
+            Receipt {
+                user_id: "@bob:ex".into(),
+                receipt_type: "m.read".into(),
+                thread_id: String::new(),
+                event_id: "$poll1".into(),
+                timestamp: 1735000090000,
+            },
+        ],
     );
     let mut rooms = HashMap::new();
     rooms.insert(
@@ -269,7 +278,7 @@ fn poll_votes_and_receipts_project_cleanly() {
     assert_eq!(poll.total_votes, 1);
     assert!(poll.answers[1].own_voted);
     assert_eq!(msg.read_by.len(), 1);
-    assert_eq!(msg.read_by[0].user_id, "@alice:ex");
+    assert_eq!(msg.read_by[0].user_id, "@bob:ex");
 }
 
 #[test]
@@ -1592,4 +1601,237 @@ fn html_only_forwarded_caption_suppressed_and_revision_invalidates_on_decrypt_an
         "Original older message"
     );
     assert_ne!(proj1[2].revision, rep_rev_before);
+}
+
+#[test]
+fn read_receipts_hide_sender_resolve_skipped_relations_and_keep_watermark() {
+    let mut st = ChatState::default();
+    st.client_state.user_id = "@me:ex".into();
+
+    let mut receipts = HashMap::new();
+    // Alice sent $m2 and Matrix advanced her read cursor to $m2 (must NOT render under $m2!).
+    // Charlie read up to skipped reaction $rx1 (must resolve onto preceding displayed $m2!).
+    receipts.insert(
+        "$m2".into(),
+        vec![Receipt {
+            user_id: "@alice:ex".into(),
+            receipt_type: "m.read".into(),
+            thread_id: String::new(),
+            event_id: "$m2".into(),
+            timestamp: 0,
+        }],
+    );
+    receipts.insert(
+        "$rx1".into(),
+        vec![Receipt {
+            user_id: "@charlie:ex".into(),
+            receipt_type: "m.read".into(),
+            thread_id: String::new(),
+            event_id: "$rx1".into(),
+            timestamp: 0,
+        }],
+    );
+
+    let mut rooms = HashMap::new();
+    rooms.insert(
+        "!r:ex".into(),
+        SyncRoom {
+            meta: Some(RoomMeta {
+                room_id: "!r:ex".into(),
+                name: Some("Chat".into()),
+                ..Default::default()
+            }),
+            timeline: vec![
+                TimelineTuple { timeline_rowid: 1, event_rowid: 1 },
+                TimelineTuple { timeline_rowid: 2, event_rowid: 2 },
+                TimelineTuple { timeline_rowid: 3, event_rowid: 3 },
+            ],
+            events: vec![
+                serde_json::from_value(json!({
+                    "rowid": 1,
+                    "timeline_rowid": 1,
+                    "room_id": "!r:ex",
+                    "event_id": "$m1",
+                    "sender": "@me:ex",
+                    "type": "m.room.message",
+                    "timestamp": 1735000001000i64,
+                    "content": { "msgtype": "m.text", "body": "Hi!" }
+                }))
+                .unwrap(),
+                serde_json::from_value(json!({
+                    "rowid": 2,
+                    "timeline_rowid": 2,
+                    "room_id": "!r:ex",
+                    "event_id": "$m2",
+                    "sender": "@alice:ex",
+                    "type": "m.room.message",
+                    "timestamp": 1735000002000i64,
+                    "content": { "msgtype": "m.text", "body": "Hello back" }
+                }))
+                .unwrap(),
+                serde_json::from_value(json!({
+                    "rowid": 3,
+                    "timeline_rowid": 3,
+                    "room_id": "!r:ex",
+                    "event_id": "$rx1",
+                    "sender": "@me:ex",
+                    "type": "m.reaction",
+                    "timestamp": 1735000003000i64,
+                    "content": {
+                        "m.relates_to": { "rel_type": "m.annotation", "event_id": "$m2", "key": "👍" }
+                    }
+                }))
+                .unwrap(),
+            ],
+            receipts,
+            ..Default::default()
+        },
+    );
+    st.apply_sync_complete(SyncComplete {
+        clear_state: true,
+        rooms,
+        ..Default::default()
+    });
+    st.ensure_room_projected("!r:ex");
+
+    // Historical timestamp=0 receipt on older $m1 must NOT move @charlie:ex backwards!
+    st.rooms.get_mut("!r:ex").unwrap().upsert_receipts(
+        "$m1".into(),
+        vec![Receipt {
+            user_id: "@charlie:ex".into(),
+            receipt_type: "m.read".into(),
+            thread_id: String::new(),
+            event_id: "$m1".into(),
+            timestamp: 0,
+        }],
+    );
+    st.ensure_room_projected("!r:ex");
+
+    let room = &st.rooms["!r:ex"];
+    assert_eq!(room.projected.len(), 2);
+    // $m1 (mine): Charlie didn't move backwards, Alice's cursor is on $m2.
+    assert!(room.projected[0].read_by.is_empty());
+    // $m2 (Alice's): Alice's own receipt is hidden, Charlie's reaction receipt resolves onto $m2!
+    assert_eq!(room.projected[1].read_by.len(), 1);
+    assert_eq!(room.projected[1].read_by[0].user_id, "@charlie:ex");
+    // Watermark for PiP ✓✓ covers $m1 (index 0) because other humans have read through index 1.
+    assert_eq!(room.max_other_read_projected_index("@me:ex"), Some(1));
+}
+
+#[test]
+fn sync_notifications_suppress_clear_state_coalesce_catchup_and_clear_on_remote_read() {
+    let mut st = ChatState::default();
+    st.client_state.user_id = "@me:ex".into();
+    st.initialized = true;
+    st.window_focused = false;
+
+    let make_msg = |rowid: i64, eid: &str, body: &str| -> MatrixEvent {
+        serde_json::from_value(json!({
+            "rowid": rowid,
+            "timeline_rowid": rowid,
+            "room_id": "!r:ex",
+            "event_id": eid,
+            "sender": "@alice:ex",
+            "type": "m.room.message",
+            "timestamp": 1735000000000i64 + rowid * 1000,
+            "content": { "msgtype": "m.text", "body": body }
+        }))
+        .unwrap()
+    };
+
+    // 1. clear_state=true must NEVER fire desktop notifications even if initialized=true
+    let mut rooms_clear = HashMap::new();
+    rooms_clear.insert(
+        "!r:ex".into(),
+        SyncRoom {
+            meta: Some(RoomMeta {
+                room_id: "!r:ex".into(),
+                name: Some("Alice".into()),
+                unread_notifications: 1,
+                ..Default::default()
+            }),
+            timeline: vec![TimelineTuple { timeline_rowid: 1, event_rowid: 1 }],
+            events: vec![make_msg(1, "$m1", "Old")],
+            notifications: vec![SyncNotification {
+                event_rowid: 1,
+                sound: true,
+                highlight: false,
+            }],
+            ..Default::default()
+        },
+    );
+    let clear_alerts = st.apply_sync_complete(SyncComplete {
+        clear_state: true,
+        rooms: rooms_clear,
+        ..Default::default()
+    });
+    assert!(clear_alerts.is_empty());
+
+    // 2. catchup=true with 2 queued notifications coalesces to at most the latest 1 per room
+    let mut rooms_catchup = HashMap::new();
+    rooms_catchup.insert(
+        "!r:ex".into(),
+        SyncRoom {
+            meta: Some(RoomMeta {
+                room_id: "!r:ex".into(),
+                name: Some("Alice".into()),
+                unread_notifications: 2,
+                preview_event_rowid: 3,
+                ..Default::default()
+            }),
+            timeline: vec![
+                TimelineTuple { timeline_rowid: 2, event_rowid: 2 },
+                TimelineTuple { timeline_rowid: 3, event_rowid: 3 },
+            ],
+            events: vec![make_msg(2, "$m2", "First"), make_msg(3, "$m3", "Latest")],
+            notifications: vec![
+                SyncNotification { event_rowid: 2, sound: true, highlight: false },
+                SyncNotification { event_rowid: 3, sound: true, highlight: false },
+            ],
+            ..Default::default()
+        },
+    );
+    let catchup_alerts = st.apply_sync_complete(SyncComplete {
+        catchup: true,
+        rooms: rooms_catchup,
+        ..Default::default()
+    });
+    assert_eq!(catchup_alerts.len(), 1);
+    assert_eq!(catchup_alerts[0].event_id, "$m3");
+
+    // 3. Combined sync with new message + own m.read on that latest event clears unread count
+    let mut receipts_own = HashMap::new();
+    receipts_own.insert(
+        "$m4".into(),
+        vec![Receipt {
+            user_id: "@me:ex".into(),
+            receipt_type: "m.read".into(),
+            thread_id: String::new(),
+            event_id: "$m4".into(),
+            timestamp: 1735000010000,
+        }],
+    );
+    let mut rooms_read = HashMap::new();
+    rooms_read.insert(
+        "!r:ex".into(),
+        SyncRoom {
+            meta: Some(RoomMeta {
+                room_id: "!r:ex".into(),
+                name: Some("Alice".into()),
+                unread_notifications: 1,
+                unread_messages: 1,
+                preview_event_rowid: 4,
+                ..Default::default()
+            }),
+            timeline: vec![TimelineTuple { timeline_rowid: 4, event_rowid: 4 }],
+            events: vec![make_msg(4, "$m4", "Read on phone")],
+            receipts: receipts_own,
+            ..Default::default()
+        },
+    );
+    st.apply_sync_complete(SyncComplete {
+        rooms: rooms_read,
+        ..Default::default()
+    });
+    assert!(!st.rooms["!r:ex"].has_numeric_unread());
 }

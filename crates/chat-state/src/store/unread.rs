@@ -128,6 +128,14 @@ impl ChatState {
         }
     }
 
+    pub fn clear_pending_read_overrides(&mut self, room_id: &str) {
+        if let Some(room) = self.rooms.get_mut(room_id) {
+            room.pending_marked_unread = None;
+            room.last_marked_read_event_id = None;
+            self.bump();
+        }
+    }
+
     /// Parses truly muted rooms from Matrix `m.push_rules`:
     /// Per Matrix spec (Element / gomuks), true room mutes live in `global.override`
     /// (`actions: []` or `"dont_notify"` matching `room_id`), whereas `global.room`

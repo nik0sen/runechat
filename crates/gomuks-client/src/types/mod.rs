@@ -9,6 +9,9 @@ pub use event::*;
 pub use rpc::*;
 pub use sync::*;
 
+use std::collections::HashMap;
+use std::hash::Hash;
+
 use serde::{Deserialize, Deserializer, Serialize};
 
 fn de_null_default<'de, D, T>(d: D) -> Result<T, D::Error>
@@ -17,6 +20,19 @@ where
     T: Default + Deserialize<'de>,
 {
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
+}
+
+fn de_null_map_values<'de, D, K, V>(d: D) -> Result<HashMap<K, V>, D::Error>
+where
+    D: Deserializer<'de>,
+    K: Eq + Hash + Deserialize<'de>,
+    V: Default + Deserialize<'de>,
+{
+    let raw = Option::<HashMap<K, Option<V>>>::deserialize(d)?.unwrap_or_default();
+    Ok(raw
+        .into_iter()
+        .map(|(k, v)| (k, v.unwrap_or_default()))
+        .collect())
 }
 
 // ---------------------------------------------------------------------------

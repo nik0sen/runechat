@@ -233,9 +233,10 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
     let kit = pal.cached_kit(s.theme);
     cx.help_look(TooltipStyle::from_kit(&kit, TooltipAppearance::Compact).help_look());
 
-    let is_ready = matches!(s.chat.connection, ConnectionStatus::Connected)
-        && s.chat.client_state.is_logged_in
-        && s.chat.client_state.is_verified;
+    let is_ready = s.chat.client_state.is_logged_in
+        && s.chat.client_state.is_verified
+        && (matches!(s.chat.connection, ConnectionStatus::Connected)
+            || (s.chat.initialized && !s.chat.rooms.is_empty()));
 
     if !is_ready {
         return login::build_auth_screen(s, &pal);
@@ -267,7 +268,10 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
             s.chat.state_revision,
             s.theme_ver,
             s.right_drawer == RightDrawerTab::Mentions,
+            matches!(s.chat.connection, ConnectionStatus::Connected),
             s.chat.sync_status.kind.as_str(),
+            s.chat.sync_status.error_count,
+            s.chat.sync_status.error.as_str(),
             own_avatar_ready,
             s.avatar_media_ver,
         );
@@ -297,12 +301,12 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
             s.chat.selected_room_id.as_deref(),
             s.theme_ver,
             s.spaces_rail_collapsed,
-            if s.spaces_rail_collapsed {
-                s.chat.sync_status.kind.as_str()
-            } else {
-                ""
-            },
-            s.spaces_rail_collapsed && matches!(s.chat.connection, ConnectionStatus::Connected),
+            (
+                s.chat.sync_status.kind.as_str(),
+                s.chat.sync_status.error_count,
+                s.chat.sync_status.error.as_str(),
+                matches!(s.chat.connection, ConnectionStatus::Connected),
+            ),
             s.spaces_rail_collapsed && own_avatar_ready,
             &s.sidebar_filter_edit,
             s.avatar_media_ver,

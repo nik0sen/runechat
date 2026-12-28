@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::de_null_default;
+use super::{de_null_default, de_null_map_values};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct LocalContent {
@@ -70,7 +70,7 @@ pub struct MatrixEvent {
     pub send_error: Option<String>,
     #[serde(default, deserialize_with = "de_null_default")]
     pub reactions: HashMap<String, i64>,
-    #[serde(default, deserialize_with = "de_null_default")]
+    #[serde(default, deserialize_with = "de_null_map_values")]
     pub own_reactions: HashMap<String, Vec<String>>,
     #[serde(default)]
     pub last_edit_rowid: Option<i64>,

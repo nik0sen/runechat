@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{MatrixEvent, de_null_default};
+use super::{MatrixEvent, de_null_default, de_null_map_values};
 
 // ---------------------------------------------------------------------------
 // Push event payloads (verified against gomuks pkg/hicli/jsoncmd/events.go)
@@ -88,7 +88,7 @@ pub struct SyncComplete {
     pub left_rooms: Vec<String>,
     #[serde(default, deserialize_with = "de_null_default")]
     pub invited_rooms: Vec<InvitedRoom>,
-    #[serde(default, deserialize_with = "de_null_default")]
+    #[serde(default, deserialize_with = "de_null_map_values")]
     pub space_edges: HashMap<String, Vec<SpaceEdge>>,
     #[serde(default)]
     pub top_level_spaces: Option<Vec<String>>,
@@ -108,7 +108,7 @@ pub struct SyncRoom {
     pub account_data: HashMap<String, AccountDataEvent>,
     #[serde(default, deserialize_with = "de_null_default")]
     pub events: Vec<MatrixEvent>,
-    #[serde(default, deserialize_with = "de_null_default")]
+    #[serde(default, deserialize_with = "de_null_map_values")]
     pub receipts: HashMap<String, Vec<Receipt>>,
     #[serde(default, deserialize_with = "de_null_default")]
     pub sticky: Vec<i64>,
@@ -237,7 +237,7 @@ pub struct InvitedRoom {
     pub room_id: String,
     #[serde(default)]
     pub created_at: i64,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_null_default")]
     pub invite_state: Vec<InviteStateEvent>,
 }
 

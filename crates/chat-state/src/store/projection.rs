@@ -16,6 +16,35 @@ use crate::html::{
 };
 use crate::model::*;
 
+fn is_event_displayed_in_timeline(ev: &MatrixEvent) -> bool {
+    let et = ev.effective_type();
+    if matches!(
+        et,
+        "m.reaction"
+            | "m.room.redaction"
+            | "org.matrix.msc3381.poll.response"
+            | "m.poll.response"
+            | "org.matrix.msc3381.poll.end"
+            | "m.poll.end"
+    ) {
+        return false;
+    }
+    if ev.relation_type.as_deref() == Some("m.replace") {
+        return false;
+    }
+    matches!(
+        et,
+        "m.room.message"
+            | "m.sticker"
+            | "org.matrix.msc3381.poll.start"
+            | "m.poll.start"
+            | "m.room.encrypted"
+            | "m.room.name"
+            | "m.room.topic"
+            | "m.room.tombstone"
+    )
+}
+
 impl RoomState {
     pub fn rebuild_projection(&mut self, own_user_id: &str) {
         self.sort_and_dedup_timeline();
@@ -60,10 +89,36 @@ impl RoomState {
             }
         }
 
+        // Single pass over timeline_order: record chronological positions and map every event
+        // (including skipped relations like reactions/edits/redactions) to the latest displayed
+        // event at or before it so read receipts on skipped events never silently vanish.
+        let mut timeline_pos: HashMap<&str, usize> = HashMap::with_capacity(self.timeline_order.len());
+        let mut effective_display_id: HashMap<&str, &str> =
+            HashMap::with_capacity(self.timeline_order.len());
+        let mut last_displayed_id: Option<&str> = None;
+        for (pos, &(_, eid)) in self.timeline_order.iter().enumerate() {
+            let Some(ev) = self.events_by_rowid.get(&eid) else {
+                continue;
+            };
+            if !ev.event_id.is_empty() {
+                timeline_pos.insert(ev.event_id.as_str(), pos);
+            }
+            if is_event_displayed_in_timeline(ev) {
+                last_displayed_id = Some(ev.event_id.as_str());
+            }
+            if !ev.event_id.is_empty()
+                && let Some(disp_id) = last_displayed_id
+            {
+                effective_display_id.insert(ev.event_id.as_str(), disp_id);
+            }
+        }
+
         // Compute latest human read receipt event_id per other user (excluding bridge bots,
         // whose `m.read` receipts represent bridge delivery rather than human read status).
-        let mut latest_receipt_per_user: HashMap<String, (i64, String)> = HashMap::new();
+        let mut latest_receipt_per_user: HashMap<String, (Option<usize>, i64, String)> =
+            HashMap::new();
         for (ev_id, recs) in &self.receipts {
+            let ev_pos = timeline_pos.get(ev_id.as_str()).copied();
             for r in recs {
                 if r.user_id == own_user_id
                     || BridgeKind::is_bridge_bot_mxid(&r.user_id, self.bridge_bot_user_id.as_deref())
@@ -73,20 +128,34 @@ impl RoomState {
                 if !matches!(r.receipt_type.as_str(), "" | "m.read") {
                     continue;
                 }
+                if !matches!(r.thread_id.as_str(), "" | "main") && ev_pos.is_none() {
+                    continue;
+                }
                 let entry = latest_receipt_per_user
                     .entry(r.user_id.clone())
-                    .or_insert((i64::MIN, String::new()));
-                if r.timestamp > entry.0
-                    || (r.timestamp == entry.0 && ev_id.as_str() > entry.1.as_str())
-                {
-                    *entry = (r.timestamp, ev_id.clone());
+                    .or_insert((None, i64::MIN, String::new()));
+                let is_newer = match (ev_pos, entry.0) {
+                    (Some(np), Some(ep)) => (np, r.timestamp) > (ep, entry.1),
+                    (Some(_), None) => {
+                        entry.1 == i64::MIN || r.timestamp == 0 || r.timestamp >= entry.1
+                    }
+                    (None, Some(_)) => r.timestamp > 0 && entry.1 > 0 && r.timestamp > entry.1,
+                    (None, None) => r.timestamp > entry.1,
+                };
+                if is_newer {
+                    *entry = (ev_pos, r.timestamp, ev_id.clone());
                 }
             }
         }
         let mut receipts_by_event: HashMap<String, Vec<ReadReceiptBadge>> = HashMap::new();
-        for (uid, (_, ev_id)) in latest_receipt_per_user {
+        for (uid, (_, _, raw_ev_id)) in latest_receipt_per_user {
+            let target_ev_id = effective_display_id
+                .get(raw_ev_id.as_str())
+                .copied()
+                .unwrap_or(raw_ev_id.as_str())
+                .to_owned();
             receipts_by_event
-                .entry(ev_id)
+                .entry(target_ev_id)
                 .or_default()
                 .push(ReadReceiptBadge {
                     display_name: self.resolve_member_name(&uid),
@@ -115,35 +184,7 @@ impl RoomState {
             let Some(ev) = self.events_by_rowid.get(&eid) else {
                 continue;
             };
-            // Skip pure relation events (edits, reactions, redactions, poll votes)
-            let et = ev.effective_type();
-            if matches!(
-                et,
-                "m.reaction"
-                    | "m.room.redaction"
-                    | "org.matrix.msc3381.poll.response"
-                    | "m.poll.response"
-                    | "org.matrix.msc3381.poll.end"
-                    | "m.poll.end"
-            ) {
-                continue;
-            }
-            if ev.relation_type.as_deref() == Some("m.replace") {
-                continue;
-            }
-            // Display messages, stickers, polls, undecryptable events, and notable state events
-            let is_displayable = matches!(
-                et,
-                "m.room.message"
-                    | "m.sticker"
-                    | "org.matrix.msc3381.poll.start"
-                    | "m.poll.start"
-                    | "m.room.encrypted"
-                    | "m.room.name"
-                    | "m.room.topic"
-                    | "m.room.tombstone"
-            );
-            if !is_displayable {
+            if !is_event_displayed_in_timeline(ev) {
                 continue;
             }
 
@@ -181,6 +222,16 @@ impl RoomState {
             out.push(msg);
         }
 
+        let prefix_mutated = out.len() < self.projected.len()
+            || self
+                .projected
+                .iter()
+                .zip(out.iter())
+                .any(|(old, new)| old.event_id != new.event_id);
+        if prefix_mutated {
+            self.prefix_revision = self.prefix_revision.wrapping_add(1);
+        }
+
         self.non_state_indices = out
             .iter()
             .enumerate()
@@ -189,6 +240,55 @@ impl RoomState {
         self.projected = out;
         self.projection_dirty = false;
         self.timeline_revision = self.timeline_revision.wrapping_add(1);
+    }
+
+    /// Returns the highest index in `self.projected` that any other human participant
+    /// (excluding `own_user_id` and bridge bots) has read up to — including via their own
+    /// subsequent replies or read receipts on skipped relations. Used by compact views
+    /// (e.g. PiP bubble cards) so ✓✓ stays lit on all own messages at or before the watermark.
+    pub fn max_other_read_projected_index(&self, own_user_id: &str) -> Option<usize> {
+        let mut max_proj: Option<usize> = None;
+        let mut event_to_proj: HashMap<&str, usize> = HashMap::with_capacity(self.projected.len());
+        for (idx, msg) in self.projected.iter().enumerate() {
+            event_to_proj.insert(msg.event_id.as_str(), idx);
+            if msg.sender != own_user_id
+                && !BridgeKind::is_bridge_bot_mxid(&msg.sender, self.bridge_bot_user_id.as_deref())
+            {
+                max_proj = Some(max_proj.map_or(idx, |m| m.max(idx)));
+            }
+        }
+        // Map skipped timeline events to their preceding projected index too.
+        let mut last_proj: Option<usize> = None;
+        let mut timeline_to_proj: HashMap<&str, usize> =
+            HashMap::with_capacity(self.timeline_order.len());
+        for &(_, eid) in &self.timeline_order {
+            if let Some(ev) = self.events_by_rowid.get(&eid) {
+                if let Some(&pidx) = event_to_proj.get(ev.event_id.as_str()) {
+                    last_proj = Some(pidx);
+                }
+                if let Some(lp) = last_proj {
+                    timeline_to_proj.insert(ev.event_id.as_str(), lp);
+                }
+            }
+        }
+        for (ev_id, recs) in &self.receipts {
+            let has_other_human = recs.iter().any(|r| {
+                r.user_id != own_user_id
+                    && !BridgeKind::is_bridge_bot_mxid(
+                        &r.user_id,
+                        self.bridge_bot_user_id.as_deref(),
+                    )
+                    && matches!(r.receipt_type.as_str(), "" | "m.read")
+            });
+            if has_other_human
+                && let Some(&pidx) = timeline_to_proj
+                    .get(ev_id.as_str())
+                    .or_else(|| event_to_proj.get(ev_id.as_str()))
+            {
+                max_proj = Some(max_proj.map_or(pidx, |m| m.max(pidx)));
+            }
+        }
+        max_proj
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -519,9 +619,16 @@ impl RoomState {
         let decryption_error = ev.decryption_err().map(str::to_owned);
         let link_previews = display_ev.link_previews();
 
-        let read_by = receipts_by_event
+        // Never render a sender's own read cursor beneath the message they just sent
+        // (Matrix advances a user's `m.read` onto their own newly sent message).
+        let read_by: Vec<ReadReceiptBadge> = receipts_by_event
             .get(&ev.event_id)
-            .cloned()
+            .map(|list| {
+                list.iter()
+                    .filter(|rr| rr.user_id != ev.sender)
+                    .cloned()
+                    .collect()
+            })
             .unwrap_or_default();
         let is_pinned = pinned_set.contains(ev.event_id.as_str());
         let mut hasher = DefaultHasher::new();

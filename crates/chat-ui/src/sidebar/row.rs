@@ -9,7 +9,7 @@ use chat_state::{
 };
 use rune::tok::motion;
 use rune::{
-    Color, El, Transition, Tx, col, el, row, text,
+    Color, El, Spring, Transition, Tx, col, el, row, text,
 };
 
 use crate::icons::{self, ui_icon};
@@ -388,10 +388,16 @@ pub(super) fn build_room_row(
         );
     }
 
-    // Outer vertical gutter + REFLOW frame motion so reordering on read/unread glides smoothly
+    // Outer vertical gutter with crisp 160ms reflow + snappy upward tuck-in on folder collapse/expand
     el().w_full()
         .py(2.5)
-        .frame_motion(motion::REFLOW)
+        .frame_motion(Spring::new(0.16, 0.0))
+        .transition(
+            Transition::offset(0.0, -8.0)
+                .combined(Transition::scale(0.97))
+                .combined(Transition::opacity()),
+        )
+        .transition_motion(Spring::new(0.15, 0.0), Spring::new(0.10, 0.0))
         .child(item)
 }
 

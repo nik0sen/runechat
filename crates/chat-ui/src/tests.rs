@@ -1222,3 +1222,163 @@ fn spaces_rail_collapses_via_button_and_shortcut_preserving_settings_and_filter_
     assert!(!rt.state.spaces_rail_collapsed);
     assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("spaces-rail") && !e.exiting));
 }
+
+#[test]
+fn sync_status_banner_shows_on_erroring_and_keeps_shell_mounted_on_reconnect() {
+    let mut st = UiState::new("https://matrix.example.org");
+    let emitted: std::sync::Arc<std::sync::Mutex<Vec<UiAction>>> =
+        std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink_ref = std::sync::Arc::clone(&emitted);
+    st.action_sink = Some(std::sync::Arc::new(move |a| {
+        sink_ref.lock().unwrap().push(a);
+    }));
+    st.chat.set_connection(ConnectionStatus::Connected);
+    st.chat.set_client_state(ClientState {
+        is_logged_in: true,
+        is_verified: true,
+        user_id: "@alice:matrix.example.org".to_owned(),
+        ..Default::default()
+    });
+    st.chat.initialized = true;
+    let mut sync = SyncComplete::default();
+    sync.rooms.insert(
+        "!room:srv".to_owned(),
+        SyncRoom {
+            meta: Some(RoomMeta {
+                room_id: "!room:srv".to_owned(),
+                name: Some("General".to_owned()),
+                sorting_timestamp: 1_700_000_000_000,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    st.chat.apply_sync_complete(sync);
+    st.chat.selected_room_id = Some("!room:srv".to_owned());
+
+    let mut rt = Runtime::new(st, view, (1280.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("sync-status-banner")));
+
+    // Single transient erroring attempt must NOT flash the banner
+    rt.update(|s, _| {
+        s.chat.sync_status = gomuks_client::SyncStatusData {
+            kind: "erroring".into(),
+            error: "dial tcp i/o timeout".into(),
+            error_count: 1,
+            last_sync: 0,
+        };
+        s.chat.bump();
+    });
+    rt.frame(0.1);
+    assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("sync-status-banner")));
+
+    // Second consecutive failure shows the banner with a working Retry button
+    rt.update(|s, _| {
+        s.chat.sync_status.error_count = 2;
+        s.chat.bump();
+    });
+    rt.frame(0.2);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("sync-status-banner")));
+    rt.click("sync-retry-btn");
+    rt.frame(0.3);
+    assert!(
+        emitted
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|a| matches!(a, UiAction::ResetNetwork { silent: false }))
+    );
+
+    // Brief websocket reconnect keeps main shell mounted (no full-screen auth wipe!)
+    rt.update(|s, _| {
+        s.chat.set_connection(ConnectionStatus::Reconnecting("pong timeout".into()));
+    });
+    rt.frame(0.4);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("main-shell")));
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("sync-status-banner")));
+}
+
+#[test]
+fn sidebar_stays_at_top_when_favourites_arrive_after_initial_chats() {
+    let mut st = UiState::new("https://matrix.example.org");
+    st.chat.set_connection(ConnectionStatus::Connected);
+    st.chat.set_client_state(ClientState {
+        is_logged_in: true,
+        is_verified: true,
+        user_id: "@alice:matrix.example.org".to_owned(),
+        ..Default::default()
+    });
+    st.chat.initialized = true;
+
+    // First sync batch: only normal Chats rooms arrive
+    let mut sync1 = SyncComplete::default();
+    for i in 1..=15 {
+        let rid = format!("!chat{i}:srv");
+        sync1.rooms.insert(
+            rid.clone(),
+            SyncRoom {
+                meta: Some(RoomMeta {
+                    room_id: rid,
+                    name: Some(format!("Chat {i}")),
+                    sorting_timestamp: 1_700_000_000_000 + i * 1000,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+    }
+    st.chat.apply_sync_complete(sync1);
+
+    let mut rt = Runtime::new(st, view, (1280.0, 620.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+
+    // Second sync batch: Favourites rooms arrive and prepend above Chats
+    rt.update(|s, _| {
+        let mut sync2 = SyncComplete::default();
+        for i in 1..=4 {
+            let rid = format!("!fav{i}:srv");
+            let mut ad = std::collections::HashMap::new();
+            ad.insert(
+                "m.tag".to_owned(),
+                gomuks_client::AccountDataEvent {
+                    user_id: "@alice:matrix.example.org".to_owned(),
+                    room_id: Some(rid.clone()),
+                    event_type: "m.tag".to_owned(),
+                    content: serde_json::json!({ "tags": { "m.favourite": { "order": 0.5 } } }),
+                },
+            );
+            sync2.rooms.insert(
+                rid.clone(),
+                SyncRoom {
+                    meta: Some(RoomMeta {
+                        room_id: rid,
+                        name: Some(format!("Fav {i}")),
+                        sorting_timestamp: 1_700_000_100_000 + i * 1000,
+                        ..Default::default()
+                    }),
+                    account_data: ad,
+                    ..Default::default()
+                },
+            );
+        }
+        s.chat.apply_sync_complete(sync2);
+    });
+    rt.frame(0.2);
+
+    let els = rt.elements();
+    let scroll_rect = els
+        .iter()
+        .find(|e| e.key.as_deref() == Some("room-list-scroll"))
+        .expect("room-list-scroll present")
+        .rect;
+    let fav_hdr = els
+        .iter()
+        .find(|e| e.key.as_deref() == Some("fld:builtin:favourites") && !e.exiting)
+        .expect("Favourites header must be visible at top of sidebar");
+    assert!(
+        fav_hdr.rect[1] >= scroll_rect[1] - 1.0 && fav_hdr.rect[1] < scroll_rect[1] + 40.0,
+        "Favourites header should sit at the top of room-list-scroll (scroll={scroll_rect:?}, fav={:?})",
+        fav_hdr.rect
+    );
+}

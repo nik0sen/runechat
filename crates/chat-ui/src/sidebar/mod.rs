@@ -19,7 +19,8 @@ use chat_state::{
 use gomuks_client::ConnectionStatus;
 use rune::tok::motion;
 use rune::{
-    BackdropBlur, Color, Cursor, Drag, El, GrowthSpec, Phase, ScrollSpec, Shadow, Tx, col, el, memo, row, text, text_input,
+    BackdropBlur, Color, Cursor, Drag, El, GrowthSpec, Phase, ScrollSpec, Shadow, Spring,
+    Transition, Tx, col, el, memo, row, text, text_input,
 };
 use rune_kit::{Kit, ScrollBar};
 
@@ -179,12 +180,22 @@ pub fn build_room_sidebar(s: &UiState, pal: &Palette, kit: &Kit) -> El {
     if rail_collapsed {
         let (sync_dot_color, sync_label) = match &s.chat.connection {
             ConnectionStatus::Connected => match s.chat.sync_status.kind.as_str() {
-                "ok" | "" => (pal.green, "Connected & synced"),
-                "waiting" => (pal.yellow, "Syncing…"),
-                _ => (pal.red, "Sync error"),
+                "ok" | "" => (pal.green, "Connected & synced".to_owned()),
+                "waiting" => (pal.yellow, "Syncing…".to_owned()),
+                _ => {
+                    let detail = if s.chat.sync_status.error.is_empty() {
+                        format!("Sync error ({})", s.chat.sync_status.error_count)
+                    } else {
+                        format!(
+                            "Sync error ({}): {}",
+                            s.chat.sync_status.error_count, s.chat.sync_status.error
+                        )
+                    };
+                    (pal.red, detail)
+                }
             },
-            ConnectionStatus::Connecting => (pal.yellow, "Connecting…"),
-            ConnectionStatus::Reconnecting(_) => (pal.red, "Reconnecting…"),
+            ConnectionStatus::Connecting => (pal.yellow, "Connecting…".to_owned()),
+            ConnectionStatus::Reconnecting(_) => (pal.red, "Reconnecting…".to_owned()),
         };
         let profile_tip = if s.chat.client_state.displayname.is_empty() {
             format!("Settings · {sync_label}")
@@ -301,7 +312,8 @@ pub fn build_room_sidebar(s: &UiState, pal: &Palette, kit: &Kit) -> El {
         .min_h(0.0)
         .px(6.0)
         .pb(8.0)
-        .scroll(ScrollSpec::default());
+        .scroll(ScrollSpec::default())
+        .scroll_anchor_off_top();
 
     if !invites.is_empty() {
         list_col = list_col.child(build_invites_section(invites, pal));
@@ -323,7 +335,11 @@ pub fn build_room_sidebar(s: &UiState, pal: &Palette, kit: &Kit) -> El {
     let mut virtual_rooms = col()
         .key("room-list-virtual")
         .w_full()
-        .growth(GrowthSpec::default())
+        .growth(GrowthSpec {
+            spring: Spring::new(0.14, 0.0),
+            edge: rune::edge::NO_MASK,
+        })
+        .scroll_anchor_off_top()
         .virtual_rows(
             count,
             57.0,
@@ -605,11 +621,6 @@ fn build_folder_header_row(
     let fid = id.to_owned();
     let fid_edit = id.to_owned();
     let fname_edit = name.to_owned();
-    let chev_ic = if collapsed {
-        &icons::CHEVRON_RIGHT
-    } else {
-        &icons::CHEVRON_DOWN
-    };
     let (ic, accent) = match folder_icon {
         FolderIcon::Favourites => (&icons::STAR_FILLED, pal.tint(pal.yellow, 0.72)),
         FolderIcon::Custom => (&icons::FOLDER, pal.fg_muted),
@@ -630,6 +641,7 @@ fn build_folder_header_row(
         .fill(pal.bg_sidebar)
         .press_scale(0.99)
         .motion(motion::SNAP)
+        .frame_motion(Spring::new(0.16, 0.0))
         .stuck_shadow(Shadow {
             x: 0.0,
             y: 2.0,
@@ -642,7 +654,16 @@ fn build_folder_header_row(
         .on_press(move |st: &mut UiState| {
             st.toggle_folder_collapsed(&fid);
         })
-        .child(ui_icon(chev_ic, 12.0, pal.fg_muted))
+        .child(
+            ui_icon(&icons::CHEVRON_RIGHT, 12.0, pal.fg_muted)
+                .key(format!("fld-chev-{id}"))
+                .rotate(if collapsed {
+                    0.0
+                } else {
+                    std::f32::consts::FRAC_PI_2
+                })
+                .rotate_motion(Spring::new(0.16, 0.0)),
+        )
         .child(ui_icon(ic, 12.0, accent))
         .child(
             text(name.to_uppercase())
@@ -664,12 +685,15 @@ fn build_folder_header_row(
 
     if collapsed && unread_highlights > 0 {
         r = r.child(
-            el().min_w(18.0)
+            el().key(format!("fld-badge-{id}"))
+                .min_w(18.0)
                 .h(17.0)
                 .px(5.0)
                 .center()
                 .radius(8.5)
                 .fill(pal.red)
+                .transition(Transition::scale(0.75).combined(Transition::opacity()))
+                .transition_motion(motion::POP, motion::INSTANT_EXIT)
                 .child(
                     text(format_badge_count(unread_highlights))
                         .font(mono_style(9.5, 800.0))
@@ -678,12 +702,15 @@ fn build_folder_header_row(
         );
     } else if collapsed && unread_notifs > 0 {
         r = r.child(
-            el().min_w(18.0)
+            el().key(format!("fld-badge-{id}"))
+                .min_w(18.0)
                 .h(17.0)
                 .px(5.0)
                 .center()
                 .radius(8.5)
                 .fill(pal.accent)
+                .transition(Transition::scale(0.75).combined(Transition::opacity()))
+                .transition_motion(motion::POP, motion::INSTANT_EXIT)
                 .child(
                     text(format_badge_count(unread_notifs))
                         .font(mono_style(9.5, 800.0))

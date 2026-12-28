@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.1
 // Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 
-use super::{hydrate_room, media, rooms, send, send_mark_read_all};
+use super::{
+    HydratingSet, PendingReadOps, hydrate_room_guarded, media, rooms, send, send_mark_read_all,
+    send_set_marked_unread,
+};
 
 use std::sync::Arc;
 
@@ -15,6 +18,7 @@ use tracing::{info, warn};
 use crate::audio::{AudioEngine, VoiceRecorder};
 
 
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn handle_action(
     action: UiAction,
     client: GomuksClient,
@@ -23,6 +27,8 @@ pub(super) async fn handle_action(
     recorder: VoiceRecorder,
     media_sem: Arc<Semaphore>,
     gif_http: reqwest::Client,
+    hydrating_rooms: HydratingSet,
+    pending_read_ops: PendingReadOps,
 ) {
     match action {
         UiAction::Login {
@@ -98,12 +104,26 @@ pub(super) async fn handle_action(
         } => {
             rune_notify::remove_group(&room_id);
             if needs_hydrate {
-                hydrate_room(&client, &handle, &room_id).await;
+                hydrate_room_guarded(
+                    &client,
+                    &handle,
+                    &hydrating_rooms,
+                    &pending_read_ops,
+                    &room_id,
+                )
+                .await;
             }
         }
         UiAction::HydrateBubbleRoom { room_id } => {
             rune_notify::remove_group(&room_id);
-            hydrate_room(&client, &handle, &room_id).await;
+            hydrate_room_guarded(
+                &client,
+                &handle,
+                &hydrating_rooms,
+                &pending_read_ops,
+                &room_id,
+            )
+            .await;
         }
         UiAction::SaveBubbleSettings { settings } => {
             let _ = tokio::task::spawn_blocking(move || {
@@ -148,6 +168,7 @@ pub(super) async fn handle_action(
             send_mark_read_all(
                 &client,
                 &handle,
+                &pending_read_ops,
                 &room_id,
                 event_id,
                 clear_marked_unread,
@@ -160,23 +181,15 @@ pub(super) async fn handle_action(
             unread,
             clear_famedly,
         } => {
-            if let Err(e) = client
-                .set_account_data(Some(&room_id), "m.marked_unread", json!({ "unread": unread }))
-                .await
-            {
-                warn!("set m.marked_unread failed: {e}");
-            }
-            if clear_famedly
-                && let Err(e) = client
-                    .set_account_data(
-                        Some(&room_id),
-                        "com.famedly.marked_unread",
-                        json!({ "unread": false }),
-                    )
-                    .await
-            {
-                warn!("clear com.famedly.marked_unread failed: {e}");
-            }
+            send_set_marked_unread(
+                &client,
+                &handle,
+                &pending_read_ops,
+                &room_id,
+                unread,
+                clear_famedly,
+            )
+            .await;
         }
         UiAction::SetRoomTag {
             room_id,

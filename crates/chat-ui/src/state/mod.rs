@@ -162,7 +162,7 @@ pub struct UiState {
     pub room_mount_ver: u64,
     /// Bumped when timeline prefix/order mutates (prepend, reset, send-confirm) without remounting scroll!
     pub timeline_prefix_ver: u64,
-    pub last_typing_sent: Option<Instant>,
+    pub last_typing_sent: Option<(String, Instant)>,
     pub copied_key: Option<String>,
     toast: Option<String>,
     toast_set_at: Option<Instant>,

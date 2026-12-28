@@ -49,6 +49,9 @@ pub struct RoomState {
     /// True when room events/timeline/receipts/pins/divider mutated since last `rebuild_projection`.
     pub projection_dirty: bool,
     pub timeline_revision: u64,
+    /// Bumped whenever existing timeline prefix keys shrink, reorder, reset, or swap IDs
+    /// (so append-only virtual row lists know to rebuild prefix keys & heights).
+    pub prefix_revision: u64,
     pub typing_users: Vec<String>,
     pub receipts: HashMap<String, Vec<Receipt>>,
     /// O(1) index mapping `(user_id, receipt_type, thread_id)` -> `event_id` currently holding it.
@@ -499,6 +502,7 @@ impl RoomState {
                 }
                 if self.timeline_rowids.remove(&old_rowid) {
                     self.timeline_rowids.insert(ev.rowid);
+                    self.prefix_revision = self.prefix_revision.wrapping_add(1);
                 }
             }
             self.txn_to_rowid.insert(txn.to_owned(), ev.rowid);
@@ -539,7 +543,15 @@ impl RoomState {
                         if !same_slot {
                             return true;
                         }
-                        if r.timestamp >= existing.timestamp {
+                        let incoming_newer = if r.timestamp != existing.timestamp {
+                            r.timestamp > existing.timestamp
+                        } else {
+                            match (self.events_by_id.get(&ev_id), self.events_by_id.get(&prev_ev_id)) {
+                                (Some(&new_rid), Some(&prev_rid)) => new_rid >= prev_rid,
+                                _ => true,
+                            }
+                        };
+                        if incoming_newer {
                             mutated = true;
                             false
                         } else {
@@ -582,12 +594,20 @@ impl RoomState {
             return;
         }
         if self.timeline_rowids.insert(event_rowid) {
+            if self
+                .timeline_order
+                .last()
+                .is_some_and(|&(last_tid, _)| timeline_rowid < last_tid)
+            {
+                self.prefix_revision = self.prefix_revision.wrapping_add(1);
+            }
             self.timeline_order.push((timeline_rowid, event_rowid));
             self.projection_dirty = true;
         } else if let Some(pos) = self.timeline_order.iter().position(|(_, eid)| *eid == event_rowid)
             && self.timeline_order[pos].0 != timeline_rowid
         {
             self.timeline_order[pos].0 = timeline_rowid;
+            self.prefix_revision = self.prefix_revision.wrapping_add(1);
             self.projection_dirty = true;
         }
     }
@@ -607,7 +627,9 @@ impl RoomState {
         if ev.is_redacted() {
             return "Message deleted".to_owned();
         }
-        if ev.decryption_err().is_some() {
+        if ev.decryption_err().is_some()
+            || (ev.is_encrypted_envelope() && ev.decrypted.is_none())
+        {
             return "Encrypted message".to_owned();
         }
         let raw = disp

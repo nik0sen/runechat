@@ -53,12 +53,14 @@ impl ChatState {
         }
 
         let own_uid = self.client_state.user_id.clone();
-        let live_sync = !sync.clear_state && !sync.catchup;
+        let clear_state = sync.clear_state;
+        let catchup = sync.catchup;
         let mut alerts = Vec::new();
 
         for (room_id, sroom) in sync.rooms {
             self.invites.remove(&room_id);
-            let room_alerts = self.merge_sync_room(&room_id, sroom, &own_uid, live_sync);
+            let room_alerts =
+                self.merge_sync_room(&room_id, sroom, &own_uid, clear_state, catchup);
             alerts.extend(room_alerts);
         }
 
@@ -67,6 +69,16 @@ impl ChatState {
         }
 
         self.recompute_bridge_space_caches();
+
+        // Clear dangling selection if `clear_state` dropped the previously selected room
+        if clear_state
+            && self
+                .selected_room_id
+                .as_ref()
+                .is_some_and(|id| !self.rooms.contains_key(id))
+        {
+            self.selected_room_id = None;
+        }
 
         // Auto-select most recent room on first load if nothing selected
         if self.selected_room_id.is_none()
@@ -86,10 +98,12 @@ impl ChatState {
         room_id: &str,
         sroom: SyncRoom,
         own_uid: &str,
-        live_sync: bool,
+        clear_state: bool,
+        catchup: bool,
     ) -> Vec<NotificationAlert> {
+        let live_sync = !clear_state && !catchup;
         let is_selected = self.selected_room_id.as_deref() == Some(room_id);
-        let notify_allowed = self.initialized && (!self.window_focused || !is_selected);
+        let notify_allowed = !clear_state && self.initialized && (!self.window_focused || !is_selected);
 
         let room = self.rooms.entry(room_id.to_owned()).or_insert_with(|| {
             RoomState::new(RoomMeta {
@@ -100,6 +114,7 @@ impl ChatState {
 
         let prev_latest = room.latest_event_id().map(str::to_owned);
         let prev_sorting_ts = room.meta.sorting_timestamp;
+        let prev_preview_rowid = room.meta.preview_event_rowid;
         let has_meta = sroom.meta.is_some();
         let incoming_meta_marked_unread = sroom.meta.as_ref().map(|m| m.marked_unread);
         let dismiss_notifs = sroom.dismiss_notifications;
@@ -117,6 +132,11 @@ impl ChatState {
         if sroom.reset {
             room.timeline_order.clear();
             room.timeline_rowids.clear();
+            room.has_more_history = true;
+            if sroom.timeline.len() < 20 {
+                room.initial_paginated = false;
+            }
+            room.prefix_revision = room.prefix_revision.wrapping_add(1);
             room.projection_dirty = true;
         }
 
@@ -177,7 +197,7 @@ impl ChatState {
             if !own_uid.is_empty()
                 && recs.iter().any(|r| {
                     r.user_id == own_uid
-                        && matches!(r.receipt_type.as_str(), "m.read" | "m.read.private")
+                        && matches!(r.receipt_type.as_str(), "" | "m.read" | "m.read.private")
                 })
             {
                 own_read_receipt_events.push(ev_id.clone());
@@ -195,6 +215,7 @@ impl ChatState {
         let advanced_to_new_event = (new_latest.is_some()
             && new_latest != prev_latest
             && new_latest != room.last_marked_read_event_id)
+            || (room.meta.preview_event_rowid > prev_preview_rowid && room.has_numeric_unread())
             || (room.meta.sorting_timestamp > prev_sorting_ts && room.has_numeric_unread());
         if advanced_to_new_event {
             room.last_marked_read_event_id = None;
@@ -204,11 +225,13 @@ impl ChatState {
             own_read_receipt_events.iter().any(|e| e == lat)
                 || incoming_fully_read.as_deref() == Some(lat)
         });
+        let latest_covers_preview = room.meta.preview_event_rowid == 0
+            || room.events_by_rowid.contains_key(&room.meta.preview_event_rowid);
         let stale_after_local_mark = room.last_marked_read_event_id.is_some()
             && room.last_marked_read_event_id == new_latest;
 
         if (dismiss_notifs && !advanced_to_new_event)
-            || (own_receipt_hit_latest && (!has_meta || !timeline_changed))
+            || (own_receipt_hit_latest && (!has_meta || !timeline_changed || latest_covers_preview))
             || stale_after_local_mark
         {
             room.meta.unread_messages = 0;
@@ -225,19 +248,25 @@ impl ChatState {
         if self.notifications_enabled && notify_allowed && !is_truly_muted {
             let room_name = room.display_name();
             if !sroom.notifications.is_empty() {
+                let mut room_notifs = Vec::new();
                 for n in sroom.notifications {
                     if let Some(ev) = room.events_by_rowid.get(&n.event_rowid)
                         && ev.sender != own_uid
                         && !ev.is_redacted()
                     {
                         let sender_name = room.resolve_member_name(&ev.sender);
-                        let body = ev
-                            .local_content
-                            .as_ref()
-                            .and_then(|l| l.preview_text.as_deref())
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or_else(|| ev.body());
-                        alerts.push(NotificationAlert {
+                        let body = if ev.decryption_err().is_some()
+                            || (ev.is_encrypted_envelope() && ev.decrypted.is_none())
+                        {
+                            "Encrypted message"
+                        } else {
+                            ev.local_content
+                                .as_ref()
+                                .and_then(|l| l.preview_text.as_deref())
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or_else(|| ev.body())
+                        };
+                        room_notifs.push(NotificationAlert {
                             event_id: ev.event_id.clone(),
                             room_id: room_id.to_owned(),
                             room_name: room_name.clone(),
@@ -247,6 +276,15 @@ impl ChatState {
                             sound: n.sound,
                         });
                     }
+                }
+                if catchup {
+                    // During catchup after an outage, emit at most the latest notification
+                    // per room so reconnecting doesn't burst dozens of popups for one chat.
+                    if let Some(latest) = room_notifs.pop() {
+                        alerts.push(latest);
+                    }
+                } else {
+                    alerts.extend(room_notifs);
                 }
             } else if live_sync
                 && !sroom.reset
@@ -361,6 +399,9 @@ impl ChatState {
                 room.rebuild_projection(&own_uid);
             }
             room.refresh_preview_reaction(&own_uid);
+        }
+        if self.thread.open && self.thread.room_id == dec.room_id {
+            self.refresh_open_thread_from_room();
         }
         self.bump();
     }

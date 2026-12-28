@@ -164,6 +164,18 @@ impl UiState {
                     .staged_attachments_by_room
                     .insert(prev_id.clone(), prev_staged);
             }
+            // Stop typing indicator in previous room if active
+            if self
+                .last_typing_sent
+                .as_ref()
+                .is_some_and(|(rid, _)| rid == &prev_id)
+            {
+                self.last_typing_sent = None;
+                self.emit(UiAction::SetTyping {
+                    room_id: prev_id.clone(),
+                    active: false,
+                });
+            }
             // Clear the previous room's visit-scoped unread divider snapshot
             if let Some(prev_room) = self.chat.rooms.get_mut(&prev_id)
                 && prev_room.unread_divider_event_id.take().is_some()

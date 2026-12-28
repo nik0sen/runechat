@@ -206,6 +206,8 @@ pub fn build_lightbox(
         let mut overlay = el()
             .key("lightbox-backdrop")
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+            .backdrop_blur(BackdropBlur::new(10.0))
+            .fill(pal.tint(Color::BLACK, 0.80))
             .raise()
             .child(if win_w > 0.0 && win_h > 0.0 {
                 preview.build(&s.lightbox_zoom, kit, [win_w, win_h], reduced_motion)
@@ -214,21 +216,26 @@ pub fn build_lightbox(
             });
 
         if let Some(cap) = &lb.caption {
+            let cap_max_w = if win_w > 0.0 {
+                (win_w - 112.0).clamp(240.0, 680.0)
+            } else {
+                680.0
+            };
             overlay = overlay.child(
                 el().pin(Some(40.0), None, Some(40.0), Some(68.0))
                     .center()
                     .child(
-                        el().max_w(720.0)
-                            .px(12.0)
+                        el().px(12.0)
                             .py(6.0)
                             .radius(pal.radii.control)
                             .backdrop_blur(BackdropBlur::new(14.0))
-                            .fill(pal.tint(pal.bg_sidebar, 0.86))
+                            .fill(pal.tint(pal.bg_sidebar, 0.88))
                             .border(1.0, pal.border_subtle)
                             .child(
                                 text(cap)
                                     .font(TYPE_SUB)
                                     .color(pal.fg)
+                                    .max_w(cap_max_w)
                                     .wrap()
                                     .max_lines(4)
                                     .selectable(true)
@@ -263,7 +270,8 @@ pub fn build_lightbox(
 
     el().key("lightbox-backdrop")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-        .fill(pal.tint(Color::BLACK, 0.82))
+        .backdrop_blur(BackdropBlur::new(10.0))
+        .fill(pal.tint(Color::BLACK, 0.80))
         .center()
         .raise()
         .on_press(|st: &mut UiState, tx: &mut Tx| st.close_lightbox(tx))

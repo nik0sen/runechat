@@ -123,8 +123,8 @@ pub(super) fn build_peek_pill(
         .min_w(176.0)
         .max_w(266.0)
         .px(11.0)
-        .py(8.0)
-        .gap(3.0)
+        .py(6.0)
+        .gap(2.0)
         .child(header)
         .child(body_row);
 

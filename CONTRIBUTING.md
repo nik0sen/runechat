@@ -37,7 +37,11 @@ Check that every Rust and WGSL source file carries the SPDX header:
 ```bash
 find bin crates -type f \( -name '*.rs' -o -name '*.wgsl' \) -exec sh -c '
   for f; do
-    head -n 1 "$f" | grep -qx "// SPDX-License-Identifier: LicenseRef-MITNC-1.1" || { echo "Missing SPDX header: $f"; exit 1; }
+    [ "$(sed -n "1p" "$f")" = "// SPDX-License-Identifier: LicenseRef-MITNC-1.1" ] &&
+    [ "$(sed -n "2p" "$f")" = "// Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE" ] || {
+      echo "Missing or malformed SPDX header: $f"
+      exit 1
+    }
   done
 ' _ {} +
 ```

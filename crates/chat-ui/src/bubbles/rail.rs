@@ -514,6 +514,9 @@ fn build_bubble_slot(
 
     let mut slot_row = row()
         .key(format!("bb-slot-{}", item.room_id))
+        .h(BUBBLE_SLOT_SIZE)
+        .min_h(BUBBLE_SLOT_SIZE)
+        .max_h(BUBBLE_SLOT_SIZE)
         .gap(8.0)
         .center_y()
         .hover_group()

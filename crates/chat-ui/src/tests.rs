@@ -823,7 +823,7 @@ fn bubble_rail_drag_tracks_cursor_1_to_1_across_screen_flip_and_non_default_view
             sender_name: format!("Contact {idx}"),
             sender_seed: format!("@u{idx}:srv"),
             is_group: false,
-            body: "Incoming peek that must hide during drag".into(),
+            body: "Incoming multi-line peek message that wraps onto two lines and must hide cleanly during drag".into(),
             kind: BubblePeekKind::Text,
             time_label: "12:00".into(),
             highlight: false,

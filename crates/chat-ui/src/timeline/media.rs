@@ -8,7 +8,7 @@ use super::video::build_video_body;
 use std::rc::Rc;
 
 use chat_state::{
-    MessageKind, TimelineMessage, format_bytes,
+    MessageKind, TimelineMessage, format_bytes, strip_bridge_suffix,
 };
 use rune::{
     Color, DragItem, El, SurfaceFit, Tx,
@@ -186,21 +186,43 @@ pub(super) fn build_message_body(
         MessageKind::File => build_file_body(s, msg, pal, kit),
         MessageKind::Location => build_location_body(msg, pal),
         MessageKind::Poll => build_poll_body(room_id, msg, pal),
-        MessageKind::Emote => text(format!("* {} {}", msg.sender_name, msg.body))
-            .font(TYPE_BODY)
-            .color(pal.fg_mid)
-            .wrap_anywhere(),
+        MessageKind::CallNotice => row()
+            .px(9.0)
+            .py(4.0)
+            .gap(6.0)
+            .center_y()
+            .radius(pal.radii.control)
+            .fill(pal.tint(pal.bg_mid, 0.72))
+            .border(1.0, pal.border_subtle)
+            .child(ui_icon(&icons::PHONE, 12.5, pal.fg_muted))
+            .child(
+                text(&msg.body)
+                    .font(TYPE_SUB)
+                    .color(pal.fg_muted)
+                    .selectable(true),
+            ),
+        MessageKind::Emote => {
+            let (room_bridge, _) = s.chat.effective_bridge_for_room(room_id);
+            let clean_sender = strip_bridge_suffix(&msg.sender_name, room_bridge.as_ref());
+            text(format!("* {clean_sender} {}", msg.body))
+                .font(TYPE_BODY)
+                .color(pal.fg_mid)
+                .wrap_anywhere()
+                .selectable(true)
+        }
         MessageKind::Text | MessageKind::Notice | MessageKind::StateSummary => {
             if msg.is_big_emoji {
                 return text(&msg.body)
                     .font(ui_style(30.0, 400.0))
-                    .color(pal.fg);
+                    .color(pal.fg)
+                    .selectable(true);
             }
             if is_plain_fast_text(&msg.markdown_body) {
                 return text(&msg.markdown_body)
                     .font(TYPE_BODY)
                     .color(pal.fg)
-                    .wrap_anywhere();
+                    .wrap_anywhere()
+                    .selectable(true);
             }
             build_markdown_block(s, &msg.event_id, &msg.markdown_body, pal, kit)
         }

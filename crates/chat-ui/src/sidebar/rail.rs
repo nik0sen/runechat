@@ -17,7 +17,7 @@ use rune::{
 
 use crate::icons::{self, icon_btn, ui_icon};
 use crate::state::{
-    ActiveModal, OrganizeTab, RightDrawerTab, UiState,
+    ActiveModal, OrganizeTab, RightDrawerTab, SPACES_RAIL_WIDTH, UiState,
 };
 use crate::theme::{
     Palette, mono_style, ui_style,
@@ -42,7 +42,7 @@ pub fn build_spaces_rail(s: &UiState, pal: &Palette) -> El {
 
     let mut rail = col()
         .key("spaces-rail")
-        .w(52.0)
+        .w(SPACES_RAIL_WIDTH)
         .h_full()
         .min_h(0.0)
         .py(10.0)
@@ -51,15 +51,15 @@ pub fn build_spaces_rail(s: &UiState, pal: &Palette) -> El {
         .fill(pal.bg_rail)
         .border_sides([0.0, 1.0, 0.0, 0.0], pal.border_subtle);
 
-    // Home / All Chats
+    // Home / All Chats (neutral active styling; unread count lives on Unread & per-space icons)
     rail = rail.child(
         rail_vector_btn(
             "space-home",
             &icons::MESSAGES_SQUARE,
             s.chat.active_space == SpaceFilter::Home,
-            total_notif,
-            total_hl,
-            pal.accent,
+            0,
+            0,
+            pal.fg_mid,
             pal,
             |st: &mut UiState, _tx: &mut Tx| {
                 st.chat.active_space = SpaceFilter::Home;
@@ -162,7 +162,7 @@ pub fn build_spaces_rail(s: &UiState, pal: &Palette) -> El {
         format!("{} · {sync_label}", s.chat.client_state.displayname)
     };
 
-    // Bottom organize spaces/folders + quick-switcher + settings/profile
+    // Bottom organize spaces/folders + settings/profile
     rail.child(
         icon_btn(
             "rail-organize",
@@ -177,21 +177,6 @@ pub fn build_spaces_rail(s: &UiState, pal: &Palette) -> El {
             },
         )
         .help("Organize Folders & Spaces")
-        .help_side(Side::Right),
-    )
-    .child(
-        icon_btn(
-            "rail-quick-switch",
-            &icons::SEARCH,
-            34.0,
-            16.0,
-            s.chat.switcher.open,
-            Some(pal.fg_muted),
-            pal,
-            |st: &mut UiState, tx: &mut Tx| st.open_quick_switcher(tx),
-        )
-        .help("Quick Switcher")
-        .help_keys(["Ctrl", "K"])
         .help_side(Side::Right),
     )
     .child(
@@ -287,13 +272,66 @@ fn build_space_button(s: &UiState, sp: &SidebarSpaceRow, pal: &Palette) -> El {
         pal.sender_color(&sp.room_id)
     };
 
-    let mut inner = if let Some(im) = avatar_img {
-        el().size(34.0, 34.0)
+    let inner = if let Some((b, acc)) = multi_bridge_acc {
+        // Calm dark architectural tile for multi-account bridge spaces (crisp brand mark + short code,
+        // avoiding full-bleed neon PNG blobs and bottom-right badge collisions).
+        let short: String = acc
+            .label
+            .trim()
+            .chars()
+            .take(3)
+            .collect::<String>()
+            .to_ascii_uppercase();
+        let brand_ic = icons::bridge_icon(b);
+        let mut tile = col()
+            .size(34.0, 34.0)
+            .center()
+            .gap(1.5)
+            .radius(pal.radii.card)
+            .fill(if active {
+                pal.tint(accent, 0.16)
+            } else {
+                pal.bg_mid
+            })
+            .hover_fill(pal.bg_elevated)
+            .border(
+                1.0,
+                if active {
+                    accent
+                } else {
+                    pal.border_subtle
+                },
+            )
+            .child(ui_icon(
+                brand_ic,
+                13.0,
+                if active { accent } else { pal.tint(accent, 0.85) },
+            ));
+        if !short.is_empty() {
+            tile = tile.child(
+                text(short)
+                    .font(mono_style(8.0, 750.0))
+                    .color(if active { pal.fg } else { pal.fg_mid }),
+            );
+        }
+        if pal.radii.card > 0.0 {
+            tile = tile.continuous_corners();
+        }
+        tile
+    } else if let Some(im) = avatar_img {
+        let mut tile = el()
+            .size(34.0, 34.0)
             .radius(pal.radii.card)
             .clip_corners([pal.radii.card; 4])
-            .pixels_fit(im.pixels(), SurfaceFit::Fill)
+            .opacity(if active { 1.0 } else { 0.82 })
+            .pixels_fit(im.pixels(), SurfaceFit::Fill);
+        if pal.radii.card > 0.0 {
+            tile = tile.continuous_corners();
+        }
+        tile
     } else {
-        el().size(34.0, 34.0)
+        let mut tile = el()
+            .size(34.0, 34.0)
             .center()
             .radius(pal.radii.card)
             .fill(if active {
@@ -313,43 +351,13 @@ fn build_space_button(s: &UiState, sp: &SidebarSpaceRow, pal: &Palette) -> El {
             .child(
                 text(&sp.initials)
                     .font(ui_style(11.5, 700.0))
-                    .color(if active || multi_bridge_acc.is_some() {
-                        accent
-                    } else {
-                        pal.fg_mid
-                    }),
-            )
-    };
-
-    // Pin a crisp mini tag when multiple accounts share one bridge
-    if let Some((_, acc)) = multi_bridge_acc {
-        let short: String = acc
-            .label
-            .trim()
-            .chars()
-            .take(3)
-            .collect::<String>()
-            .to_ascii_uppercase();
-        if !short.is_empty() {
-            inner = el()
-                .size(34.0, 34.0)
-                .child(inner)
-                .child(
-                    el().pin(None, None, Some(-2.0), Some(-2.0))
-                        .px(3.5)
-                        .h(13.0)
-                        .center()
-                        .radius(4.0)
-                        .fill(accent)
-                        .border(1.0, pal.bg_rail)
-                        .child(
-                            text(short)
-                                .font(mono_style(8.0, 800.0))
-                                .color(pal.on_accent()),
-                        ),
-                );
+                    .color(if active { accent } else { pal.fg_mid }),
+            );
+        if pal.radii.card > 0.0 {
+            tile = tile.continuous_corners();
         }
-    }
+        tile
+    };
 
     let tip = if sp.unread_notifications > 0 {
         format!("{} ({} unread)", sp.name, sp.unread_notifications)

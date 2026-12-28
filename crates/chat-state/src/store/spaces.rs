@@ -134,6 +134,9 @@ impl ChatState {
         {
             self.sidebar_sort = ord;
         }
+        if let Some(v) = content.get("spaces_rail_collapsed").and_then(Value::as_bool) {
+            self.spaces_rail_collapsed = Some(v);
+        }
         if let Some(arr) = content.get("pinned_bubble_rooms").and_then(Value::as_array) {
             let mut seen = HashSet::new();
             let rooms: Vec<String> = arr
@@ -194,6 +197,11 @@ impl ChatState {
             && let Some(map) = obj.as_object_mut()
         {
             map.insert("sidebar_width".to_owned(), serde_json::json!(w.round()));
+        }
+        if let Some(collapsed) = self.spaces_rail_collapsed
+            && let Some(map) = obj.as_object_mut()
+        {
+            map.insert("spaces_rail_collapsed".to_owned(), serde_json::json!(collapsed));
         }
         if let Some(ref rooms) = self.pinned_bubble_rooms
             && let Some(map) = obj.as_object_mut()

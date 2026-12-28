@@ -7,7 +7,10 @@ pub mod model;
 pub mod store;
 
 pub use bridge::BridgeKind;
-pub use html::{is_big_emoji_text, matrix_html_to_markdown, strip_forwarded_prefix, strip_plain_reply_fallback};
+pub use html::{
+    is_big_emoji_text, matrix_html_to_markdown, parse_bridge_call_notice, strip_forwarded_prefix,
+    strip_plain_reply_fallback,
+};
 pub use model::*;
 pub use store::{
     ChatState, ComposerTarget, MentionsInboxState, QuickSwitcherState, RoomState, SearchPanelState,

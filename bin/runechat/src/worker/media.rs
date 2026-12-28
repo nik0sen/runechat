@@ -231,9 +231,14 @@ pub(super) async fn handle_media_action(
         UiAction::SaveLayoutPrefs {
             sidebar_width,
             sidebar_sort,
+            spaces_rail_collapsed,
         } => {
             let _ = tokio::task::spawn_blocking(move || {
-                chat_ui::state::save_layout_prefs_sync(sidebar_width, sidebar_sort);
+                chat_ui::state::save_layout_prefs_sync(
+                    sidebar_width,
+                    sidebar_sort,
+                    spaces_rail_collapsed,
+                );
             })
             .await;
         }

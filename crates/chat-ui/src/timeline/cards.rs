@@ -117,7 +117,7 @@ pub(super) fn build_file_body(s: &UiState, msg: &TimelineMessage, pal: &Palette,
                         },
                     );
                 })
-                .child(text("Save").font(TYPE_META).color(pal.accent)),
+                .child(text("Save").font(TYPE_META).color(pal.fg)),
         );
 
     let mut out = col().w_full().min_w(0.0).gap(5.0).child(card);

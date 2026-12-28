@@ -11,7 +11,8 @@ use serde_json::Value;
 use super::{RoomState, truncate_preview};
 use crate::bridge::BridgeKind;
 use crate::html::{
-    is_big_emoji_text, matrix_html_to_markdown, strip_forwarded_prefix, strip_plain_reply_fallback,
+    is_big_emoji_text, matrix_html_to_markdown, parse_bridge_call_notice, strip_forwarded_prefix,
+    strip_plain_reply_fallback,
 };
 use crate::model::*;
 
@@ -338,36 +339,57 @@ impl RoomState {
                 if conv.has_spoiler {
                     has_spoiler = true;
                 }
-                if conv.markdown.is_empty() {
+                let conv_clean = if is_forwarded {
+                    strip_forwarded_prefix(&conv.markdown)
+                } else {
+                    conv.markdown.as_str()
+                };
+                if conv_clean.is_empty() {
                     raw_body.clone()
                 } else {
-                    conv.markdown
+                    conv_clean.to_owned()
                 }
             } else {
                 raw_body.clone()
             };
 
-            let k = match mt {
-                "m.emote" => MessageKind::Emote,
-                "m.notice" => MessageKind::Notice,
-                "m.image" => MessageKind::Image,
-                "m.video" => MessageKind::Video,
-                "m.audio" => MessageKind::Audio,
-                "m.file" => MessageKind::File,
+            let (k, final_body, final_md) = match mt {
+                "m.emote" => (MessageKind::Emote, raw_body, md),
+                "m.notice" => {
+                    if let Some(call_label) = parse_bridge_call_notice(&raw_body) {
+                        (
+                            MessageKind::CallNotice,
+                            call_label.to_owned(),
+                            call_label.to_owned(),
+                        )
+                    } else {
+                        (MessageKind::Notice, raw_body, md)
+                    }
+                }
+                "m.image" => (MessageKind::Image, raw_body, md),
+                "m.video" => (MessageKind::Video, raw_body, md),
+                "m.audio" => (MessageKind::Audio, raw_body, md),
+                "m.file" => (MessageKind::File, raw_body, md),
                 "m.location" => {
                     location = display_ev.location_info();
-                    MessageKind::Location
+                    (MessageKind::Location, raw_body, md)
                 }
                 _ => {
                     if let Some(loc) = display_ev.location_info() {
                         location = Some(loc);
-                        MessageKind::Location
+                        (MessageKind::Location, raw_body, md)
+                    } else if let Some(call_label) = parse_bridge_call_notice(&raw_body) {
+                        (
+                            MessageKind::CallNotice,
+                            call_label.to_owned(),
+                            call_label.to_owned(),
+                        )
                     } else {
-                        MessageKind::Text
+                        (MessageKind::Text, raw_body, md)
                     }
                 }
             };
-            (k, raw_body, md)
+            (k, final_body, final_md)
         };
 
         // Compute caption for media events (Element MSC2530 + mautrix-whatsapp)
@@ -380,8 +402,12 @@ impl RoomState {
                     strip_forwarded_prefix(strip_plain_reply_fallback(cap, has_reply_rel))
                 } else {
                     strip_plain_reply_fallback(cap, has_reply_rel)
-                };
-                if cap_clean.is_empty() {
+                }
+                .trim();
+                let matches_filename = display_ev
+                    .media_filename()
+                    .is_some_and(|fname| cap_clean == fname.trim());
+                if cap_clean.is_empty() || matches_filename {
                     (None, None)
                 } else {
                     let cap_md = if let Some(fhtml) = display_ev.formatted_body() {
@@ -392,10 +418,16 @@ impl RoomState {
                         if conv.has_spoiler {
                             has_spoiler = true;
                         }
-                        if conv.markdown.is_empty() {
+                        let md_clean = if is_forwarded {
+                            strip_forwarded_prefix(&conv.markdown)
+                        } else {
+                            conv.markdown.as_str()
+                        }
+                        .trim();
+                        if md_clean.is_empty() {
                             cap_clean.to_owned()
                         } else {
-                            conv.markdown
+                            md_clean.to_owned()
                         }
                     } else {
                         cap_clean.to_owned()
@@ -424,7 +456,8 @@ impl RoomState {
                     .last_edit_rowid
                     .and_then(|r| self.events_by_rowid.get(&r))
                     .unwrap_or(target_ev);
-                let t_sender = self.resolve_member_name(&target_ev.sender);
+                let t_sender_raw = self.resolve_member_name(&target_ev.sender);
+                let t_sender = strip_bridge_suffix(&t_sender_raw, self.bridge.as_ref()).to_owned();
                 let t_preview = if target_ev.is_redacted() {
                     "Message deleted".to_owned()
                 } else {

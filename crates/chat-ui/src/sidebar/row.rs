@@ -9,7 +9,7 @@ use chat_state::{
 };
 use rune::tok::motion;
 use rune::{
-    Color, El, Shadow, Transition, Tx, col, el, row, text,
+    Color, El, Transition, Tx, col, el, row, text,
 };
 
 use crate::icons::{self, ui_icon};
@@ -44,7 +44,7 @@ pub(super) fn build_room_row(
         pal,
     );
 
-    // Pin a razor-sharp circular vector bridge mark to the bottom-right of bridged avatars
+    // Quiet dark medallion bridge mark (preserves multi-account color coding without neon stripes)
     let avatar = if let Some(bridge) = r.bridge.as_ref() {
         let bc = pal.bridge_account_color(bridge, r.bridge_account.as_ref());
         let brand_ic = icons::bridge_icon(bridge);
@@ -52,7 +52,7 @@ pub(super) fn build_room_row(
             Some(acc) => format!("{} · {}", bridge.label(), acc.label),
             None => bridge.label().to_owned(),
         };
-        let badge_sz = if compact_sidebar { 14.0 } else { 16.0 };
+        let badge_sz = if compact_sidebar { 12.0 } else { 13.5 };
         el().size(av_box, av_box)
             .min_w(av_box)
             .min_h(av_box)
@@ -69,13 +69,13 @@ pub(super) fn build_room_row(
                     .max_h(badge_sz)
                     .center()
                     .radius(badge_sz / 2.0)
-                    .fill(bc)
+                    .fill(pal.bg_elevated)
                     .border(1.5, if selected { pal.bg_mid } else { pal.bg_sidebar })
                     .help(badge_tip)
                     .child(ui_icon(
                         brand_ic,
-                        if compact_sidebar { 8.5 } else { 10.0 },
-                        pal.on_accent(),
+                        if compact_sidebar { 7.0 } else { 8.0 },
+                        bc,
                     )),
             )
     } else {
@@ -107,9 +107,9 @@ pub(super) fn build_room_row(
         pal.fg_mid
     };
     let name_font = if is_unread_loud {
-        ui_style(13.5, 750.0)
+        ui_style(13.5, 700.0)
     } else if selected {
-        ui_style(13.5, 650.0)
+        ui_style(13.5, 600.0)
     } else if r.is_muted || r.is_low_priority {
         ui_style(13.5, 500.0)
     } else {
@@ -187,8 +187,7 @@ pub(super) fn build_room_row(
     } else if let Some(dl) = draft_line.as_deref() {
         (dl, pal.accent, TYPE_SUB)
     } else if let Some(rl) = reaction_sub_line.as_deref() {
-        let rxn_from_other = r.preview_reaction.as_ref().is_some_and(|x| x.from_other);
-        if (is_unread_loud && (!selected || r.marked_unread)) || (rxn_from_other && !r.is_muted) {
+        if is_unread_loud && (!selected || r.marked_unread) {
             (rl, pal.fg_mid, ui_style(12.0, 500.0))
         } else {
             (rl, pal.fg_muted, TYPE_SUB)
@@ -203,20 +202,10 @@ pub(super) fn build_room_row(
         ("No messages yet", pal.fg_muted, TYPE_SUB)
     };
 
-    let mut bottom_line = row().w_full().min_w(0.0).gap(5.5).center_y();
+    let mut bottom_line = row().w_full().min_w(0.0).gap(4.5).center_y();
     if show_reaction_preview
         && let Some(rxn) = &r.preview_reaction
     {
-        let pill_fill = if rxn.from_other {
-            pal.tint(pal.accent, if pal.dark { 0.16 } else { 0.18 })
-        } else {
-            pal.bg_elevated
-        };
-        let pill_border = if rxn.from_other {
-            pal.tint(pal.accent, if pal.dark { 0.36 } else { 0.42 })
-        } else {
-            pal.border_subtle
-        };
         let tip = if let Some(who) = rxn.sender_name.as_deref() {
             format!("{who} reacted {}", rxn.emoji)
         } else if rxn.from_other {
@@ -224,28 +213,11 @@ pub(super) fn build_room_row(
         } else {
             format!("You reacted {}", rxn.emoji)
         };
-        let is_short_emoji = rxn.emoji.chars().count() <= 4;
-        let mut rxn_pill = el()
-            .key(format!("rxn-preview-{}", r.room_id))
-            .center()
-            .radius(9.5)
-            .fill(pill_fill)
-            .border(1.0, pill_border)
-            .transition(Transition::scale(0.68).combined(Transition::opacity()))
-            .transition_motion(motion::POP, motion::SNAP_EXIT)
-            .help(tip)
-            .child(
-                // Optical center offset for color emoji glyph metrics (descender + trailing sidebearing)
-                el().pt(1.6)
-                    .pl(0.8)
-                    .child(text(&rxn.emoji).font(ui_style(10.5, 500.0)).color(pal.fg)),
-            );
-        rxn_pill = if is_short_emoji {
-            rxn_pill.size(19.0, 19.0).min_w(19.0).min_h(19.0)
-        } else {
-            rxn_pill.h(19.0).min_w(19.0).px(5.0)
-        };
-        bottom_line = bottom_line.child(rxn_pill);
+        bottom_line = bottom_line.child(
+            el().key(format!("rxn-preview-{}", r.room_id))
+                .help(tip)
+                .child(text(&rxn.emoji).font(ui_style(11.5, 400.0)).color(pal.fg)),
+        );
     }
     bottom_line = bottom_line.child(
         text(sub_text)
@@ -336,41 +308,33 @@ pub(super) fn build_room_row(
         );
     }
 
-    let sel_accent = if r.marked_unread || is_unread_loud {
-        unread_accent
-    } else {
-        pal.accent
-    };
+    // Strict semantic separation: neutral elevation = selected; warm accent = unread.
     let (row_fill, row_hover, top_rim, bottom_rim) = if selected {
         (
-            pal.tint(pal.bg_mid, 0.96),
+            pal.bg_mid,
             pal.bg_mid,
             if r.marked_unread {
-                pal.tint(pal.accent, 0.52)
-            } else if pal.dark {
-                pal.tint(pal.fg, 0.14)
+                pal.tint(pal.accent, 0.45)
             } else {
-                pal.border_strong
+                pal.border_subtle
             },
             if r.marked_unread {
-                pal.tint(pal.accent, 0.22)
-            } else if pal.dark {
-                pal.tint(pal.fg, 0.04)
+                pal.tint(pal.accent, 0.20)
             } else {
                 pal.border_subtle
             },
         )
     } else if is_unread_loud {
         (
-            pal.tint(unread_accent, if pal.dark { 0.085 } else { 0.10 }),
-            pal.tint(unread_accent, if pal.dark { 0.15 } else { 0.17 }),
-            pal.tint(unread_accent, 0.34),
-            pal.tint(unread_accent, 0.14),
+            pal.tint(unread_accent, if pal.dark { 0.045 } else { 0.07 }),
+            pal.tint(unread_accent, if pal.dark { 0.095 } else { 0.13 }),
+            Color::TRANSPARENT,
+            Color::TRANSPARENT,
         )
     } else {
         (
             Color::TRANSPARENT,
-            pal.tint(pal.bg_mid, 0.78),
+            pal.tint(pal.bg_mid, 0.72),
             Color::TRANSPARENT,
             Color::TRANSPARENT,
         )
@@ -411,37 +375,13 @@ pub(super) fn build_room_row(
         item = item.continuous_corners();
     }
 
-    if selected {
-        // Subtle top-lit specular glass sheen + gliding left accent pill matching the spaces rail
-        item = item
-            .gradient(
-                pal.tint(sel_accent, if pal.dark { 0.085 } else { 0.07 }),
-                Color::TRANSPARENT,
-            )
-            .box_shadow(Shadow {
-                x: 0.0,
-                y: 1.0,
-                blur: 0.0,
-                spread: 0.0,
-                color: pal.tint(pal.fg, if pal.dark { 0.06 } else { 0.45 }),
-                inset: true,
-            })
-            .child(
-                el().pin(Some(1.0), Some(9.0), None, Some(9.0))
-                    .w(3.0)
-                    .radius(2.0)
-                    .fill(sel_accent)
-                    .matched("active-room-pill")
-                    .matched_in_place()
-                    .matched_motion(motion::SNAP),
-            );
-    } else if is_unread_loud {
-        // Crisp unread status edge bar (dissolves cleanly when marked read)
+    if (!selected && is_unread_loud) || (selected && r.marked_unread) {
+        // Sleek unread edge bar (yellow reserved for attention, never duplicating selection)
         item = item.child(
             el().key(format!("upill-{}", r.room_id))
-                .pin(Some(1.0), Some(13.0), None, Some(13.0))
-                .w(2.5)
-                .radius(1.5)
+                .pin(Some(1.0), Some(15.0), None, Some(15.0))
+                .w(2.0)
+                .radius(1.0)
                 .fill(unread_accent)
                 .transition(Transition::scale(0.55).combined(Transition::opacity()))
                 .transition_motion(motion::POP, motion::SNAP_EXIT),

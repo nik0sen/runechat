@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use super::truncate_preview;
 use crate::bridge::BridgeKind;
-use crate::html::{strip_forwarded_prefix, strip_plain_reply_fallback};
+use crate::html::{parse_bridge_call_notice, strip_forwarded_prefix, strip_plain_reply_fallback};
 use crate::model::*;
 
 #[derive(Debug, Clone, Default)]
@@ -639,6 +639,9 @@ impl RoomState {
             }
         }
         if !cleaned.is_empty() {
+            if let Some(call_label) = parse_bridge_call_notice(cleaned) {
+                return call_label.to_owned();
+            }
             return truncate_preview(cleaned, 72);
         }
         String::new()

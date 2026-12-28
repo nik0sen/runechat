@@ -297,14 +297,68 @@ pub fn strip_plain_reply_fallback(body: &str, has_reply_relation: bool) -> &str 
     }
 }
 
-/// Strips leading `↷ Forwarded\n\n` prefix from plain text when we render a dedicated badge.
+/// Strips leading forwarded notice lines (`↷ Forwarded`, `↷ Forwarded message`,
+/// `↷ Forwarded many times`, etc., with optional `*`/`_` markdown emphasis wrappers)
+/// from plain text or converted markdown when we render a dedicated badge.
 pub fn strip_forwarded_prefix(body: &str) -> &str {
     let trimmed = body.trim_start();
-    if let Some(rest) = trimmed.strip_prefix("↷ Forwarded") {
-        rest.trim_start_matches(['\r', '\n', ' '])
+    // Handle optional markdown emphasis around the forwarded notice (`*↷ Forwarded message*`)
+    let (inner, had_wrap) = if let Some(rest) = trimmed.strip_prefix('*') {
+        (rest, Some('*'))
+    } else if let Some(rest) = trimmed.strip_prefix('_') {
+        (rest, Some('_'))
     } else {
-        body
+        (trimmed, None)
+    };
+
+    let after_arrow = inner
+        .strip_prefix("↷ Forwarded")
+        .or_else(|| inner.strip_prefix("↪ Forwarded"));
+    let Some(mut rest) = after_arrow else {
+        return body;
+    };
+
+    // Strip known trailing words on the same notice line (case-insensitive)
+    let low = rest.to_ascii_lowercase();
+    for suffix in [" many times", " message"] {
+        if low.starts_with(suffix) {
+            rest = &rest[suffix.len()..];
+            break;
+        }
     }
+    if let Some(wrap) = had_wrap {
+        rest = rest.strip_prefix(wrap).unwrap_or(rest);
+    }
+    rest.trim_start_matches(['\r', '\n', ' '])
+}
+
+/// Recognizes verbose bridge call notice strings (e.g. mautrix-whatsapp) and maps them
+/// to a short, calm human-readable label.
+pub fn parse_bridge_call_notice(body: &str) -> Option<&'static str> {
+    let trimmed = body.trim();
+    if trimmed.is_empty() || trimmed.len() > 140 {
+        return None;
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if low.starts_with("incoming video call") {
+        return Some("Incoming video call");
+    }
+    if low.starts_with("incoming voice call")
+        || low.starts_with("incoming call.")
+        || low == "incoming call"
+    {
+        return Some("Incoming call");
+    }
+    if low.starts_with("missed video call") {
+        return Some("Missed video call");
+    }
+    if low.starts_with("missed voice call") {
+        return Some("Missed voice call");
+    }
+    if low.starts_with("missed call") {
+        return Some("Missed call");
+    }
+    None
 }
 
 /// Checks if a message consists purely of 1..=3 emoji characters (for big emoji rendering).
@@ -357,10 +411,21 @@ fn strip_tag_block(input: &str, tag: &str) -> String {
 
 fn strip_forwarded_notice(input: &str) -> String {
     let mut s = input.to_owned();
-    if let Some(idx) = s.find("data-mx-forwarded-notice") {
+    while let Some(idx) = s.find("data-mx-forwarded-notice") {
         let start = s[..idx].rfind('<').unwrap_or(idx);
-        if let Some(close_rel) = s[start..].find("</p>") {
-            s.replace_range(start..start + close_rel + 4, "");
+        let tag_rest = &s[start + 1..];
+        let tag_len = tag_rest
+            .find(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/')
+            .unwrap_or(0);
+        let tag_name = &tag_rest[..tag_len];
+        if tag_name.is_empty() {
+            break;
+        }
+        let close_tag = format!("</{tag_name}>");
+        if let Some(close_rel) = s[start..].find(&close_tag) {
+            s.replace_range(start..start + close_rel + close_tag.len(), "");
+        } else {
+            break;
         }
     }
     s

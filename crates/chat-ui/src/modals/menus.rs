@@ -3,7 +3,7 @@
 
 use super::{action_pill, modal_shell};
 
-use chat_state::MessageKind;
+use chat_state::{MessageKind, strip_bridge_suffix};
 use rune::{
     El, Tx, el, row, text, text_input,
 };
@@ -30,7 +30,8 @@ pub(super) fn build_message_menu(s: &UiState, room_id: &str, event_id: &str, pal
 
     let rid = room_id.to_owned();
     let eid = event_id.to_owned();
-    let sender = msg.sender_name.clone();
+    let (room_bridge, _) = s.chat.effective_bridge_for_room(room_id);
+    let sender = strip_bridge_suffix(&msg.sender_name, room_bridge.as_ref()).to_owned();
     let preview: String = msg
         .media_caption
         .as_deref()

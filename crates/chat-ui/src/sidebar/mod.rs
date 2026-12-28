@@ -16,6 +16,7 @@ use chat_state::{
     FolderIcon, SidebarInviteRow, SidebarListEntry,
     SpaceFilter,
 };
+use gomuks_client::ConnectionStatus;
 use rune::tok::motion;
 use rune::{
     BackdropBlur, Color, Cursor, Drag, El, GrowthSpec, Phase, ScrollSpec, Shadow, Tx, col, el, memo, row, text, text_input,
@@ -69,14 +70,35 @@ pub fn build_room_sidebar(s: &UiState, pal: &Palette, kit: &Kit) -> El {
     };
 
     let sort_order = s.chat.sidebar_sort;
+    let rail_collapsed = s.spaces_rail_collapsed;
     let mut header = row()
         .key("sidebar-header")
         .w_full()
         .h(52.0)
-        .px(if compact_sidebar { 8.0 } else { 12.0 })
+        .px(if compact_sidebar { 8.0 } else { 10.0 })
         .gap(if compact_sidebar { 2.0 } else { 4.0 })
         .center_y()
         .border_sides([0.0, 0.0, 1.0, 0.0], pal.border_subtle)
+        .child(
+            icon_btn(
+                "toggle-spaces-rail-btn",
+                &icons::SPACES_RAIL,
+                26.0,
+                14.5,
+                false,
+                Some(pal.fg_muted),
+                pal,
+                |st: &mut UiState, tx: &mut Tx| {
+                    st.toggle_spaces_rail(Some(tx));
+                },
+            )
+            .help(if rail_collapsed {
+                "Show Spaces Rail"
+            } else {
+                "Hide Spaces Rail"
+            })
+            .help_keys(["Ctrl", "Alt", "B"]),
+        )
         .child(
             text(&space_title)
                 .font(TYPE_TITLE)
@@ -85,30 +107,44 @@ pub fn build_room_sidebar(s: &UiState, pal: &Palette, kit: &Kit) -> El {
                 .help_when_truncated(&space_title)
                 .grow(1.0)
                 .min_w(0.0),
+        );
+
+    if rail_collapsed && s.chat.active_space != SpaceFilter::Home {
+        header = header.child(
+            el().key("clear-space-filter-btn")
+                .size(20.0, 20.0)
+                .center()
+                .radius(pal.radii.micro)
+                .hover_fill(pal.bg_mid)
+                .help("Back to All Chats")
+                .on_press(|st: &mut UiState| {
+                    st.chat.active_space = SpaceFilter::Home;
+                    st.chat.bump();
+                })
+                .child(ui_icon(&icons::X, 12.0, pal.fg_muted)),
+        );
+    }
+
+    header = header.child(
+        icon_btn(
+            "sidebar-sort-btn",
+            &icons::ARROW_UP_DOWN,
+            28.0,
+            14.5,
+            false,
+            Some(pal.fg_muted),
+            pal,
+            |st: &mut UiState, tx: &mut Tx| {
+                st.cycle_sidebar_sort(tx);
+            },
         )
-        .child(
-            icon_btn(
-                "sidebar-sort-btn",
-                &icons::ARROW_UP_DOWN,
-                28.0,
-                14.5,
-                sort_order != chat_state::SidebarSortOrder::RecentActivity,
-                if sort_order == chat_state::SidebarSortOrder::UnreadFirst {
-                    Some(pal.accent)
-                } else {
-                    Some(pal.fg_muted)
-                },
-                pal,
-                |st: &mut UiState, tx: &mut Tx| {
-                    st.cycle_sidebar_sort(tx);
-                },
-            )
-            .help(format!(
-                "Sort: {} · Click to switch",
-                sort_order.label()
-            )),
-        )
-        .child(
+        .help(format!(
+            "Sort: {} · Click to switch",
+            sort_order.label()
+        )),
+    );
+    if !(compact_sidebar && rail_collapsed) {
+        header = header.child(
             icon_btn(
                 "sidebar-folders-btn",
                 &icons::FOLDERS,
@@ -122,37 +158,71 @@ pub fn build_room_sidebar(s: &UiState, pal: &Palette, kit: &Kit) -> El {
                 },
             )
             .help("Manage Folders"),
-        )
-        .child(
-            icon_btn(
-                "sidebar-new-chat-btn",
-                &icons::SQUARE_PEN,
-                28.0,
-                15.0,
-                false,
-                Some(pal.accent),
-                pal,
-                |st: &mut UiState, tx: &mut Tx| {
-                    st.open_new_chat(NewChatTab::DirectMessage, tx);
-                },
-            )
-            .help("New Chat / Room")
-            .help_keys(["Ctrl", "N"]),
         );
-    if !compact_sidebar {
+    }
+    header = header.child(
+        icon_btn(
+            "sidebar-new-chat-btn",
+            &icons::SQUARE_PEN,
+            28.0,
+            15.0,
+            false,
+            Some(pal.fg_muted),
+            pal,
+            |st: &mut UiState, tx: &mut Tx| {
+                st.open_new_chat(NewChatTab::DirectMessage, tx);
+            },
+        )
+        .help("New Chat / Room")
+        .help_keys(["Ctrl", "N"]),
+    );
+    if rail_collapsed {
+        let (sync_dot_color, sync_label) = match &s.chat.connection {
+            ConnectionStatus::Connected => match s.chat.sync_status.kind.as_str() {
+                "ok" | "" => (pal.green, "Connected & synced"),
+                "waiting" => (pal.yellow, "Syncing…"),
+                _ => (pal.red, "Sync error"),
+            },
+            ConnectionStatus::Connecting => (pal.yellow, "Connecting…"),
+            ConnectionStatus::Reconnecting(_) => (pal.red, "Reconnecting…"),
+        };
+        let profile_tip = if s.chat.client_state.displayname.is_empty() {
+            format!("Settings · {sync_label}")
+        } else {
+            format!("{} · {sync_label}", s.chat.client_state.displayname)
+        };
         header = header.child(
-            icon_btn(
-                "sidebar-search-btn",
-                &icons::SEARCH,
-                28.0,
-                15.0,
-                s.right_drawer == RightDrawerTab::Search,
-                None,
-                pal,
-                |st: &mut UiState, tx: &mut Tx| st.open_search(tx),
-            )
-            .help("Search Messages")
-            .help_keys(["Ctrl", "F"]),
+            el().key("rail-settings")
+                .size(28.0, 28.0)
+                .center()
+                .radius(14.0)
+                .hover_fill(pal.bg_mid)
+                .help(profile_tip)
+                .help_keys(["Ctrl", ","])
+                .on_press(|st: &mut UiState| st.open_settings())
+                .child(build_avatar(
+                    s,
+                    if s.chat.client_state.avatar_url.starts_with("mxc://") {
+                        Some(s.chat.client_state.avatar_url.as_str())
+                    } else {
+                        None
+                    },
+                    if s.chat.client_state.displayname.is_empty() {
+                        &s.chat.client_state.user_id
+                    } else {
+                        &s.chat.client_state.displayname
+                    },
+                    &s.chat.client_state.user_id,
+                    24.0,
+                    pal,
+                ))
+                .child(
+                    el().pin(None, None, Some(1.0), Some(1.0))
+                        .size(7.5, 7.5)
+                        .radius(3.75)
+                        .fill(sync_dot_color)
+                        .border(1.5, pal.bg_sidebar),
+                ),
         );
     }
 
@@ -166,7 +236,7 @@ pub fn build_room_sidebar(s: &UiState, pal: &Palette, kit: &Kit) -> El {
         .radius(pal.radii.control)
         .fill(pal.bg)
         .border(1.0, pal.border_subtle)
-        .focus_within_ring(1.0, 0.0, pal.tint(pal.accent, 0.55))
+        .focus_within_ring(1.0, -1.0, pal.border_strong)
         .child(ui_icon(&icons::SEARCH, 13.0, pal.fg_muted))
         .child(
             text_input(&s.sidebar_filter_edit, ui_style(12.5, 450.0))
@@ -318,6 +388,7 @@ pub fn build_room_sidebar(s: &UiState, pal: &Palette, kit: &Kit) -> El {
                     let text_hash = quick_hash(&(
                         &row_data.name,
                         &row_data.preview,
+                        &row_data.preview_reaction,
                         &row_data.draft_preview,
                         &row_data.typing_text,
                         &row_data.time_label,
@@ -383,8 +454,9 @@ pub fn build_sidebar_resize_handle(s: &UiState, pal: &Palette, win_w: f32) -> El
     } else {
         0.0
     };
+    let rail_w = s.spaces_rail_width();
     let max_allowed = if win_w > 0.0 {
-        (win_w - 52.0 - drawer_reserve - 320.0).clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX)
+        (win_w - rail_w - drawer_reserve - 320.0).clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX)
     } else {
         SIDEBAR_WIDTH_MAX
     };
@@ -539,8 +611,8 @@ fn build_folder_header_row(
         &icons::CHEVRON_DOWN
     };
     let (ic, accent) = match folder_icon {
-        FolderIcon::Favourites => (&icons::STAR_FILLED, pal.yellow),
-        FolderIcon::Custom => (&icons::FOLDER, pal.accent2),
+        FolderIcon::Favourites => (&icons::STAR_FILLED, pal.tint(pal.yellow, 0.72)),
+        FolderIcon::Custom => (&icons::FOLDER, pal.fg_muted),
         FolderIcon::Chats => (&icons::MESSAGE_SQUARE, pal.fg_muted),
         FolderIcon::LowPriority => (&icons::ARROW_DOWN, pal.fg_muted),
     };
@@ -625,7 +697,7 @@ fn build_folder_header_row(
             el().size(20.0, 20.0)
                 .center()
                 .radius(pal.radii.micro)
-                .group_opacity(0.45, 1.0)
+                .group_opacity(0.0, 1.0)
                 .hover_fill(pal.bg_elevated)
                 .on_press(move |st: &mut UiState, tx: &mut Tx| {
                     st.folder_name_edit.replace_text(fname_edit.clone());

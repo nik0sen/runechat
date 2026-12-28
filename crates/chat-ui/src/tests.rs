@@ -1151,3 +1151,74 @@ fn narrow_room_header_collapses_actions_into_menu_without_overlapping_title() {
     assert!(wide_keys.iter().any(|k| k == "header-info-btn"));
     assert!(wide_keys.iter().any(|k| k == "header-menu-btn"));
 }
+
+#[test]
+fn spaces_rail_collapses_via_button_and_shortcut_preserving_settings_and_filter_reset() {
+    let mut st = UiState::new("https://matrix.example.org");
+    st.chat.set_connection(ConnectionStatus::Connected);
+    st.chat.set_client_state(ClientState {
+        is_logged_in: true,
+        is_verified: true,
+        user_id: "@alice:matrix.example.org".to_owned(),
+        ..Default::default()
+    });
+    let mut sync = SyncComplete::default();
+    sync.rooms.insert(
+        "!room:srv".to_owned(),
+        SyncRoom {
+            meta: Some(RoomMeta {
+                room_id: "!room:srv".to_owned(),
+                name: Some("General".to_owned()),
+                sorting_timestamp: 1_700_000_000_000,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    st.chat.apply_sync_complete(sync);
+    st.chat.selected_room_id = Some("!room:srv".to_owned());
+
+    let mut rt = Runtime::new(st, view, (1280.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.0);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("spaces-rail")));
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("toggle-spaces-rail-btn")));
+
+    // Collapse spaces rail via sidebar header button
+    rt.click("toggle-spaces-rail-btn");
+    rt.frame(0.5);
+    assert!(rt.state.spaces_rail_collapsed);
+    assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("spaces-rail") && !e.exiting));
+
+    // Settings avatar remains accessible in sidebar header while collapsed
+    rt.click("rail-settings");
+    rt.frame(0.6);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("settings-modal")));
+    rt.update(|s, tx| s.close_active_modal(tx));
+
+    // When a non-Home space filter is active while collapsed, an inline reset chip restores All Chats
+    rt.update(|s, _| {
+        s.chat.active_space = chat_state::SpaceFilter::Unread;
+        s.chat.bump();
+    });
+    rt.frame(0.7);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("clear-space-filter-btn")));
+    rt.click("clear-space-filter-btn");
+    rt.frame(0.8);
+    assert_eq!(rt.state.chat.active_space, chat_state::SpaceFilter::Home);
+
+    // Ctrl+Alt+B restores the spaces rail cleanly
+    let ctrl_alt_b = KeyEvent {
+        key: Key::Command('b'),
+        mods: Mods {
+            ctrl: true,
+            alt: true,
+            ..Default::default()
+        },
+    };
+    rt.update(|s, tx| {
+        assert!(handle_key_capture(s, &ctrl_alt_b, tx));
+    });
+    rt.frame(1.0);
+    assert!(!rt.state.spaces_rail_collapsed);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("spaces-rail") && !e.exiting));
+}

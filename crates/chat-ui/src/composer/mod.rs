@@ -20,7 +20,7 @@ use crate::icons::{self, ui_icon};
 use crate::shaders::voice_record_wave_shader;
 use crate::state::{EmojiPickerTarget, UiAction, UiState};
 use crate::theme::{
-    Palette, TYPE_BADGE, TYPE_BODY, TYPE_META, TYPE_SUB, glass_card_accent, ui_style,
+    Palette, TYPE_BADGE, TYPE_BODY, TYPE_META, TYPE_SUB, glass_card_accent, mono_style, ui_style,
 };
 
 
@@ -65,18 +65,20 @@ pub fn build_composer(s: &UiState, room: &RoomState, pal: &Palette) -> El {
         wrap = wrap.child(wa_bar);
     }
 
+    let (room_bridge, _) = s.chat.effective_bridge_for_room(&room.meta.room_id);
+
     // Live typing indicator bar
     if !room.typing_users.is_empty() {
         let label = if room.typing_users.len() == 1 {
-            format!(
-                "{} is typing…",
-                room.resolve_member_name(&room.typing_users[0])
-            )
+            let n = room.resolve_member_name(&room.typing_users[0]);
+            format!("{} is typing…", strip_bridge_suffix(&n, room_bridge.as_ref()))
         } else if room.typing_users.len() == 2 {
+            let n1 = room.resolve_member_name(&room.typing_users[0]);
+            let n2 = room.resolve_member_name(&room.typing_users[1]);
             format!(
                 "{} and {} are typing…",
-                room.resolve_member_name(&room.typing_users[0]),
-                room.resolve_member_name(&room.typing_users[1])
+                strip_bridge_suffix(&n1, room_bridge.as_ref()),
+                strip_bridge_suffix(&n2, room_bridge.as_ref())
             )
         } else {
             format!("{} people are typing…", room.typing_users.len())
@@ -96,6 +98,7 @@ pub fn build_composer(s: &UiState, room: &RoomState, pal: &Palette) -> El {
             preview,
             ..
         } => {
+            let clean_reply_name = strip_bridge_suffix(sender_name, room_bridge.as_ref());
             wrap = wrap.child(
                 row()
                     .w_full()
@@ -107,7 +110,7 @@ pub fn build_composer(s: &UiState, room: &RoomState, pal: &Palette) -> El {
                     .fill(pal.bg_mid)
                     .border_sides([0.0, 0.0, 0.0, 3.0], pal.blue)
                     .child(
-                        text(format!("Replying to {sender_name}:"))
+                        text(format!("Replying to {clean_reply_name}:"))
                             .font(TYPE_META)
                             .color(pal.blue),
                     )
@@ -398,7 +401,7 @@ pub fn build_composer(s: &UiState, room: &RoomState, pal: &Palette) -> El {
         .radius(pal.radii.card)
         .fill(pal.bg_mid)
         .border(1.0, pal.border_subtle)
-        .focus_within_ring(1.0, 0.0, pal.tint(pal.accent, 0.55))
+        .focus_within_ring(1.0, -1.0, pal.border_strong)
         .child(
             el().key("attach-file-btn")
                 .size(28.0, 28.0)
@@ -420,6 +423,15 @@ pub fn build_composer(s: &UiState, room: &RoomState, pal: &Palette) -> El {
                     });
                 })
                 .child(ui_icon(&icons::PAPERCLIP, 16.0, pal.fg_muted)),
+        )
+        .child(
+            row()
+                .grow(1.0)
+                .min_w(0.0)
+                .min_h(28.0)
+                .px(4.0)
+                .center_y()
+                .child(auto_grow(field, 1, 7).grow(1.0).min_w(0.0)),
         )
         .child(
             el().key("format-bar-toggle")
@@ -445,15 +457,6 @@ pub fn build_composer(s: &UiState, room: &RoomState, pal: &Palette) -> El {
                 ),
         )
         .child(
-            row()
-                .grow(1.0)
-                .min_w(0.0)
-                .min_h(28.0)
-                .px(4.0)
-                .center_y()
-                .child(auto_grow(field, 1, 7).grow(1.0).min_w(0.0)),
-        )
-        .child(
             el().key("composer-gif-btn")
                 .h(28.0)
                 .px(6.0)
@@ -467,11 +470,9 @@ pub fn build_composer(s: &UiState, room: &RoomState, pal: &Palette) -> El {
                     st.open_gif_picker(None, tx);
                 })
                 .child(
-                    el().px(4.5)
-                        .py(1.5)
-                        .radius(pal.radii.micro)
-                        .border(1.2, pal.fg_muted)
-                        .child(text("GIF").font(TYPE_BADGE).color(pal.fg_mid)),
+                    text("GIF")
+                        .font(mono_style(10.5, 700.0))
+                        .color(pal.fg_muted),
                 ),
         )
         .child(

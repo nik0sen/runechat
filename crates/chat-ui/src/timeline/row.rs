@@ -108,13 +108,35 @@ pub(super) fn build_message_row_opts(
         );
     }
 
-    let sender_color = pal.sender_color(&msg.sender);
+    let is_dm = s
+        .chat
+        .rooms
+        .get(room_id)
+        .is_some_and(|r| r.meta.dm_partner().is_some());
+    // In 1:1 DMs, keep sender names calm neutral (reserve rainbow colors for multi-person groups)
+    let sender_color = if is_dm {
+        if msg.is_own { pal.fg_mid } else { pal.fg }
+    } else {
+        pal.sender_color(&msg.sender)
+    };
     let av_size = if compact { 24.0 } else { 32.0 };
     let gutter_w = if compact { 28.0 } else { 36.0 };
 
+    let room_bridge = s
+        .chat
+        .rooms
+        .get(room_id)
+        .and_then(|r| r.bridge.clone())
+        .or_else(|| {
+            s.chat
+                .bridge_account_for_room(room_id)
+                .map(|(b, _)| b)
+        });
+    let clean_sender_name = strip_bridge_suffix(&msg.sender_name, room_bridge.as_ref());
+
     let rid_prof = room_id.to_owned();
     let uid_prof = msg.sender.clone();
-    let name_prof = msg.sender_name.clone();
+    let name_prof = clean_sender_name.to_owned();
     let av_prof = msg.sender_avatar.clone();
 
     let left_col = if msg.grouped_with_prev {
@@ -142,24 +164,12 @@ pub(super) fn build_message_row_opts(
             .child(build_avatar(
                 s,
                 msg.sender_avatar.as_deref(),
-                &msg.sender_name,
+                clean_sender_name,
                 &msg.sender,
                 av_size,
                 pal,
             ))
     };
-
-    let room_bridge = s
-        .chat
-        .rooms
-        .get(room_id)
-        .and_then(|r| r.bridge.clone())
-        .or_else(|| {
-            s.chat
-                .bridge_account_for_room(room_id)
-                .map(|(b, _)| b)
-        });
-    let clean_sender_name = strip_bridge_suffix(&msg.sender_name, room_bridge.as_ref());
 
     let mut content_col = col().grow(1.0).min_w(0.0).gap(3.0);
 
@@ -223,6 +233,7 @@ pub(super) fn build_message_row_opts(
     // Reply quote chip (click jumps to replied message!)
     if let Some(reply) = &msg.reply_to {
         let target_id = reply.event_id.clone();
+        let clean_reply_sender = strip_bridge_suffix(&reply.sender_name, room_bridge.as_ref());
         content_col = content_col.child(
             row()
                 .w_full()
@@ -238,7 +249,7 @@ pub(super) fn build_message_row_opts(
                 .on_press(move |_: &mut UiState, tx: &mut Tx| {
                     tx.scroll_into_view(target_id.clone());
                 })
-                .child(text(&reply.sender_name).font(TYPE_META).color(pal.accent2))
+                .child(text(clean_reply_sender).font(TYPE_META).color(pal.accent2))
                 .child(
                     text(&reply.preview)
                         .font(TYPE_SUB)
@@ -375,7 +386,7 @@ pub(super) fn build_message_row_opts(
                     .center_y()
                     .radius(pal.radii.pill)
                     .fill(if active {
-                        pal.tint(pal.accent, 0.2)
+                        pal.tint(pal.accent, 0.13)
                     } else {
                         pal.bg_mid
                     })
@@ -383,7 +394,7 @@ pub(super) fn build_message_row_opts(
                     .border(
                         1.0,
                         if active {
-                            pal.accent
+                            pal.tint(pal.accent, 0.55)
                         } else {
                             pal.border_subtle
                         },
@@ -530,11 +541,12 @@ pub(super) fn build_message_row_opts(
         msg_row = msg_row.child(col().shrink_by(0.0).pb(1.0).child(spacer()).child(rr_cluster));
     }
 
-    // Compact frosted hover action toolbar pinned cleanly inside top-right
+    // Compact frosted hover action toolbar pinned cleanly above the message text
     if is_real {
         msg_row = msg_row.child(build_hover_toolbar(
             room_id,
             msg,
+            clean_sender_name,
             pal,
             in_thread_panel,
             narrow_chat,
@@ -547,14 +559,20 @@ pub(super) fn build_message_row_opts(
 fn build_hover_toolbar(
     room_id: &str,
     msg: &TimelineMessage,
+    clean_sender_name: &str,
     pal: &Palette,
     in_thread_panel: bool,
     narrow_chat: bool,
 ) -> El {
     let mut bar = row()
-        .pin(None, Some(-2.0), Some(6.0), None)
+        .pin(
+            None,
+            Some(if msg.grouped_with_prev { -10.0 } else { -6.0 }),
+            Some(6.0),
+            None,
+        )
         .px(3.0)
-        .py(2.0)
+        .py(1.5)
         .gap(1.0)
         .center_y()
         .radius(pal.radii.control)
@@ -620,7 +638,7 @@ fn build_hover_toolbar(
     // Reply (only in main timeline; thread panel replies go directly into the thread composer)
     if !in_thread_panel {
         let eid = msg.event_id.clone();
-        let sender = msg.sender_name.clone();
+        let sender = clean_sender_name.to_owned();
         let preview: String = msg
             .media_caption
             .as_deref()
@@ -697,12 +715,12 @@ fn toolbar_emoji_btn(
     pal: &Palette,
     on_click: impl Fn(&mut UiState, &mut Tx) + 'static,
 ) -> El {
-    el().size(26.0, 26.0)
+    el().size(24.0, 24.0)
         .center()
         .radius(pal.radii.micro)
         .hover_fill(pal.bg_mid)
         .on_press(on_click)
-        .child(text(emoji).font(ui_style(13.5, 400.0)).color(pal.fg))
+        .child(text(emoji).font(ui_style(13.0, 400.0)).color(pal.fg))
 }
 
 fn toolbar_icon_btn(
@@ -711,11 +729,11 @@ fn toolbar_icon_btn(
     pal: &Palette,
     on_click: impl Fn(&mut UiState, &mut Tx) + 'static,
 ) -> El {
-    el().size(26.0, 26.0)
+    el().size(24.0, 24.0)
         .center()
         .radius(pal.radii.micro)
         .hover_fill(pal.bg_mid)
         .on_press(on_click)
-        .child(ui_icon(ic, 15.0, color))
+        .child(ui_icon(ic, 14.0, color))
 }
 

@@ -336,6 +336,7 @@ impl MatrixEvent {
                     "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "bmp" | "svg"
                         | "mp4" | "mov" | "webm" | "mkv" | "ogg" | "opus" | "mp3" | "m4a" | "wav"
                         | "pdf" | "zip" | "tar" | "gz" | "txt" | "docx" | "xlsx"
+                        | "vcf" | "csv" | "doc" | "xls" | "ppt" | "pptx"
                 )
             });
         if looks_like_bare_filename {

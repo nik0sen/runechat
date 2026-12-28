@@ -32,6 +32,7 @@ pub const TOAST_WAKE: WakeKey = WakeKey::new(1);
 pub const GIF_DEBOUNCE_WAKE: WakeKey = WakeKey::new(2);
 pub const VIDEO_TICK_WAKE: WakeKey = WakeKey::new(3);
 
+pub const SPACES_RAIL_WIDTH: f32 = 52.0;
 pub const SIDEBAR_WIDTH_DEFAULT: f32 = 264.0;
 pub const SIDEBAR_WIDTH_MIN: f32 = 176.0;
 pub const SIDEBAR_WIDTH_MAX: f32 = 460.0;
@@ -132,6 +133,7 @@ pub struct UiState {
     pub space_rename_edit: TextEdit,
 
     // Chrome, drawers & modals
+    pub spaces_rail_collapsed: bool,
     pub sidebar_collapsed: bool,
     pub sidebar_width: f32,
     pub sidebar_resizing: bool,
@@ -246,6 +248,7 @@ impl UiState {
             folder_room_filter_edit: TextEdit::default(),
             new_space_name_edit: TextEdit::default(),
             space_rename_edit: TextEdit::default(),
+            spaces_rail_collapsed: layout_prefs.spaces_rail_collapsed,
             sidebar_collapsed: false,
             sidebar_width: initial_sidebar_width,
             sidebar_resizing: false,
@@ -344,6 +347,46 @@ impl UiState {
         self.sidebar_width = w;
     }
 
+    #[inline]
+    pub fn spaces_rail_width(&self) -> f32 {
+        if self.spaces_rail_collapsed {
+            0.0
+        } else {
+            SPACES_RAIL_WIDTH
+        }
+    }
+
+    pub fn set_spaces_rail_collapsed(&mut self, collapsed: bool, tx: Option<&mut Tx>) {
+        if self.spaces_rail_collapsed == collapsed {
+            return;
+        }
+        self.spaces_rail_collapsed = collapsed;
+        self.chat.spaces_rail_collapsed = Some(collapsed);
+        self.emit(UiAction::SaveLayoutPrefs {
+            sidebar_width: self.sidebar_width,
+            sidebar_sort: self.chat.sidebar_sort,
+            spaces_rail_collapsed: collapsed,
+        });
+        self.emit(UiAction::SaveRunechatPrefs {
+            payload: self.chat.build_runechat_preferences_payload(),
+        });
+        if let Some(tx) = tx {
+            self.set_toast_tx(
+                if collapsed {
+                    "Spaces rail hidden · Ctrl+Alt+B to restore"
+                } else {
+                    "Spaces rail shown"
+                },
+                tx,
+            );
+        }
+    }
+
+    pub fn toggle_spaces_rail(&mut self, tx: Option<&mut Tx>) {
+        let next = !self.spaces_rail_collapsed;
+        self.set_spaces_rail_collapsed(next, tx);
+    }
+
     /// Persists the chosen sidebar width locally (instant next-launch restore) and in Matrix account data.
     pub fn persist_sidebar_width(&mut self) {
         let w = self
@@ -355,6 +398,7 @@ impl UiState {
         self.emit(UiAction::SaveLayoutPrefs {
             sidebar_width: w,
             sidebar_sort: self.chat.sidebar_sort,
+            spaces_rail_collapsed: self.spaces_rail_collapsed,
         });
         self.emit(UiAction::SaveRunechatPrefs {
             payload: self.chat.build_runechat_preferences_payload(),
@@ -370,6 +414,7 @@ impl UiState {
         self.emit(UiAction::SaveLayoutPrefs {
             sidebar_width: self.sidebar_width,
             sidebar_sort: sort,
+            spaces_rail_collapsed: self.spaces_rail_collapsed,
         });
         self.emit(UiAction::SaveRunechatPrefs {
             payload: self.chat.build_runechat_preferences_payload(),
@@ -393,12 +438,16 @@ impl UiState {
         self.set_toast_tx("Sidebar width reset", tx);
     }
 
-    /// Applies Matrix-synced `sidebar_width` preference if the user isn't actively dragging.
+    /// Applies Matrix-synced layout preferences (`sidebar_width`, `spaces_rail_collapsed`)
+    /// if the user isn't actively dragging.
     pub fn sync_sidebar_width_from_prefs(&mut self) {
         if !self.sidebar_resizing
             && let Some(w) = self.chat.sidebar_width
         {
             self.sidebar_width = w.round().clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX);
+        }
+        if let Some(collapsed) = self.chat.spaces_rail_collapsed {
+            self.spaces_rail_collapsed = collapsed;
         }
     }
 

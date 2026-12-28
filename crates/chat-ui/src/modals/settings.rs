@@ -333,6 +333,16 @@ pub(super) fn build_settings(
                         .child(sort_pills),
                 )
                 .child(toggle_row(
+                    "Show spaces rail",
+                    "Display the left navigation rail for All Chats, DMs, Unread, and Spaces (Ctrl+Alt+B)",
+                    !s.spaces_rail_collapsed,
+                    pal,
+                    |st| {
+                        let next_collapsed = !st.spaces_rail_collapsed;
+                        st.set_spaces_rail_collapsed(next_collapsed, None);
+                    },
+                ))
+                .child(toggle_row(
                     "Compact timeline density",
                     "Tighter message spacing and smaller avatars",
                     compact,
@@ -428,7 +438,7 @@ pub(super) fn build_settings(
                         .radius(pal.radii.card)
                         .fill(pal.bg_mid)
                         .child(text("KEYBOARD SHORTCUTS").font(TYPE_BADGE).color(pal.accent))
-                        .child(text("Ctrl+K Quick Switcher · Ctrl+F Search · Ctrl+G GIFs · Ctrl+I Room Info · Ctrl+N New Chat · Ctrl+, Settings · Ctrl+B Sidebar · Ctrl+Shift+B Float Bubble · Ctrl+Shift+M Mute · Alt+↑/↓ Switch Room · Alt+Shift+↑/↓ Next Unread · ↑ Edit Last").font(TYPE_SUB).color(pal.fg_muted).w_full().min_w(0.0).wrap()),
+                        .child(text("Ctrl+K Quick Switcher · Ctrl+F Search · Ctrl+G GIFs · Ctrl+I Room Info · Ctrl+N New Chat · Ctrl+, Settings · Ctrl+B Sidebar · Ctrl+Alt+B Spaces Rail · Ctrl+Shift+B Float Bubble · Ctrl+Shift+M Mute · Alt+↑/↓ Switch Room · Alt+Shift+↑/↓ Next Unread · ↑ Edit Last").font(TYPE_SUB).color(pal.fg_muted).w_full().min_w(0.0).wrap()),
                 );
             card = card.child(prefs_list.scroll_bar(kit));
         }

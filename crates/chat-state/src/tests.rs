@@ -1345,3 +1345,115 @@ fn apply_typing_short_circuits_unchanged_users() {
     }));
     assert_eq!(st.state_revision, rev1);
 }
+
+#[test]
+fn forwarded_vcf_call_notices_and_reply_suffix_project_cleanly() {
+    let mut st = ChatState::default();
+    st.client_state.user_id = "@me:ex".into();
+    let mut rooms = HashMap::new();
+    rooms.insert(
+        "!wa_dm:ex".into(),
+        SyncRoom {
+            meta: Some(RoomMeta {
+                room_id: "!wa_dm:ex".into(),
+                name: Some("Maya Lin (WA)".into()),
+                dm_user_id: Some("@whatsapp_15550199:ex".into()),
+                preview_event_rowid: 2,
+                sorting_timestamp: 1735000003000,
+                ..Default::default()
+            }),
+            timeline: vec![
+                TimelineTuple { timeline_rowid: 1, event_rowid: 1 },
+                TimelineTuple { timeline_rowid: 2, event_rowid: 2 },
+                TimelineTuple { timeline_rowid: 3, event_rowid: 3 },
+            ],
+            events: vec![
+                serde_json::from_value(json!({
+                    "rowid": 10,
+                    "room_id": "!wa_dm:ex",
+                    "event_id": "$mem1",
+                    "sender": "@whatsapp_15550199:ex",
+                    "type": "m.room.member",
+                    "state_key": "@whatsapp_15550199:ex",
+                    "timestamp": 1735000000000i64,
+                    "content": { "membership": "join", "displayname": "Maya Lin (WA)" }
+                }))
+                .unwrap(),
+                serde_json::from_value(json!({
+                    "rowid": 1,
+                    "timeline_rowid": 1,
+                    "room_id": "!wa_dm:ex",
+                    "event_id": "$vcf1",
+                    "sender": "@whatsapp_15550199:ex",
+                    "type": "m.room.message",
+                    "timestamp": 1735000001000i64,
+                    "content": {
+                        "msgtype": "m.file",
+                        "body": "↷ Forwarded message",
+                        "filename": "ContactCard.vcf",
+                        "format": "org.matrix.custom.html",
+                        "formatted_body": "<em>↷ Forwarded message</em>",
+                        "url": "mxc://ex/vcf1",
+                        "org.matrix.msc4553.forwarded": true
+                    }
+                }))
+                .unwrap(),
+                serde_json::from_value(json!({
+                    "rowid": 2,
+                    "timeline_rowid": 2,
+                    "room_id": "!wa_dm:ex",
+                    "event_id": "$call1",
+                    "sender": "@whatsapp_15550199:ex",
+                    "type": "m.room.message",
+                    "timestamp": 1735000002000i64,
+                    "content": {
+                        "msgtype": "m.notice",
+                        "body": "Incoming call. Use the WhatsApp app to answer."
+                    }
+                }))
+                .unwrap(),
+                serde_json::from_value(json!({
+                    "rowid": 3,
+                    "timeline_rowid": 3,
+                    "room_id": "!wa_dm:ex",
+                    "event_id": "$rep1",
+                    "sender": "@me:ex",
+                    "type": "m.room.message",
+                    "timestamp": 1735000003000i64,
+                    "content": {
+                        "msgtype": "m.text",
+                        "body": "Got it!",
+                        "m.relates_to": {
+                            "m.in_reply_to": { "event_id": "$vcf1" }
+                        }
+                    }
+                }))
+                .unwrap(),
+            ],
+            ..Default::default()
+        },
+    );
+    st.apply_sync_complete(SyncComplete {
+        clear_state: true,
+        rooms,
+        ..Default::default()
+    });
+
+    let room = &st.rooms["!wa_dm:ex"];
+    assert_eq!(room.projected.len(), 3);
+
+    // Forwarded .vcf sets is_forwarded without rendering duplicate "↷ Forwarded message" caption
+    assert_eq!(room.projected[0].kind, MessageKind::File);
+    assert!(room.projected[0].is_forwarded);
+    assert_eq!(room.projected[0].media_caption, None);
+    assert_eq!(room.projected[0].media_caption_markdown, None);
+
+    // Verbose WhatsApp bridge call string projects as a calm CallNotice & clean preview
+    assert_eq!(room.projected[1].kind, MessageKind::CallNotice);
+    assert_eq!(room.projected[1].body, "Incoming call");
+    assert_eq!(room.preview_line(), "Incoming call");
+
+    // Reply quote strips "(WA)" bridge suffix from sender name
+    let reply = room.projected[2].reply_to.as_ref().expect("reply quote");
+    assert_eq!(reply.sender_name, "Maya Lin");
+}

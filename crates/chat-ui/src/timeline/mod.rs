@@ -17,7 +17,7 @@ use self::row::build_message_row_opts;
 
 use std::rc::Rc;
 
-use chat_state::MessageKind;
+use chat_state::{MessageKind, strip_bridge_suffix};
 use rune::{
     BackdropBlur, Color, El, GrowthSpec,
     PlayerState, ScrollFade, ScrollSpec, Shadow, Transition, Tx,
@@ -83,6 +83,7 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
     };
 
     let room_id = room.meta.room_id.clone();
+    let rail_w = s.spaces_rail_width();
     let chat_pane_w = if win_w > 0.0 {
         let drawer_w = if s.right_drawer != RightDrawerTab::None && win_w >= 640.0 {
             320.0
@@ -92,11 +93,11 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
         let sidebar_w = if s.sidebar_collapsed {
             0.0
         } else {
-            let max_sb = (win_w - 52.0 - drawer_w - 320.0)
+            let max_sb = (win_w - rail_w - drawer_w - 320.0)
                 .clamp(crate::SIDEBAR_WIDTH_MIN, crate::SIDEBAR_WIDTH_MAX);
             s.sidebar_width.clamp(crate::SIDEBAR_WIDTH_MIN, max_sb) + 5.0
         };
-        (win_w - 52.0 - sidebar_w - drawer_w).max(200.0)
+        (win_w - rail_w - sidebar_w - drawer_w).max(200.0)
     } else {
         900.0
     };
@@ -480,7 +481,10 @@ fn build_pinned_bar(s: &UiState, room: &chat_state::RoomState, pal: &Palette) ->
             } else {
                 "Pinned message".to_owned()
             };
-            (Some(pin.sender_name), text_part)
+            let (room_bridge, _) = s.chat.effective_bridge_for_room(&room.meta.room_id);
+            let clean_pin_sender =
+                strip_bridge_suffix(&pin.sender_name, room_bridge.as_ref()).to_owned();
+            (Some(clean_pin_sender), text_part)
         }
         None if s.failed_event_ids.contains(&latest_pin) => {
             (None, "Pinned message unavailable".to_owned())

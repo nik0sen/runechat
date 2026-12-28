@@ -28,8 +28,8 @@ pub use state::{
     ActionSink, ActiveModal, AudioPlaybackUi, EmojiPickerTarget, GIF_DEBOUNCE_WAKE, GifItem,
     GifPickerState, GifTab, InlineVideoPlayer, LightboxState, MediaFilter, MemberInspectState,
     NewChatTab, OrganizeTab, RightDrawerTab, RoomInfoSection, SIDEBAR_COMPACT_THRESHOLD,
-    SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, SettingsTab, TOAST_WAKE, UiAction,
-    UiState, VIDEO_TICK_WAKE, VideoLightboxState, VoiceRecordingUi,
+    SIDEBAR_WIDTH_DEFAULT, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, SPACES_RAIL_WIDTH, SettingsTab,
+    TOAST_WAKE, UiAction, UiState, VIDEO_TICK_WAKE, VideoLightboxState, VoiceRecordingUi,
 };
 pub use theme::{CornerStyle, MonokaiVariant, Palette, ThemeConfig};
 
@@ -105,6 +105,10 @@ pub fn handle_key_capture(s: &mut UiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 if let Some(rid) = s.chat.selected_room_id.clone() {
                     s.toggle_bubble_room(&rid, Some(tx));
                 }
+                return true;
+            }
+            'b' if ev.mods.alt => {
+                s.toggle_spaces_rail(Some(tx));
                 return true;
             }
             'b' => {
@@ -234,26 +238,16 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
 
     let (win_w, win_h) = cx.window_size();
     let show_sidebar = !s.sidebar_collapsed;
-
-    let rail_ver = (
-        s.chat.state_revision,
-        s.theme_ver,
-        s.right_drawer == RightDrawerTab::Mentions,
-        s.chat.switcher.open,
-        s.chat.sync_status.kind.as_str(),
-        s.is_media_ready(
-            if s.chat.client_state.avatar_url.starts_with("mxc://") {
-                Some(s.chat.client_state.avatar_url.as_str())
-            } else {
-                None
-            },
-            true,
-        ),
-        s.avatar_media_ver,
+    let show_rail = !s.spaces_rail_collapsed;
+    let rail_w = s.spaces_rail_width();
+    let own_avatar_ready = s.is_media_ready(
+        if s.chat.client_state.avatar_url.starts_with("mxc://") {
+            Some(s.chat.client_state.avatar_url.as_str())
+        } else {
+            None
+        },
+        true,
     );
-    let spaces_rail = memo("spaces-rail", rail_ver, || {
-        sidebar::build_spaces_rail(s, &pal)
-    });
 
     let mut shell = row()
         .key("main-shell")
@@ -261,8 +255,22 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
         .h_full()
         .min_w(0.0)
         .min_h(0.0)
-        .fill(pal.bg)
-        .child(spaces_rail);
+        .fill(pal.bg);
+
+    if show_rail {
+        let rail_ver = (
+            s.chat.state_revision,
+            s.theme_ver,
+            s.right_drawer == RightDrawerTab::Mentions,
+            s.chat.sync_status.kind.as_str(),
+            own_avatar_ready,
+            s.avatar_media_ver,
+        );
+        let spaces_rail = memo("spaces-rail", rail_ver, || {
+            sidebar::build_spaces_rail(s, &pal)
+        });
+        shell = shell.child(spaces_rail);
+    }
 
     if show_sidebar {
         let drawer_reserve =
@@ -272,7 +280,7 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
                 0.0
             };
         let max_sidebar_w = if win_w > 0.0 {
-            (win_w - 52.0 - drawer_reserve - 320.0).clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX)
+            (win_w - rail_w - drawer_reserve - 320.0).clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX)
         } else {
             SIDEBAR_WIDTH_MAX
         };
@@ -283,7 +291,14 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
             s.chat.state_revision,
             s.chat.selected_room_id.as_deref(),
             s.theme_ver,
-            s.right_drawer == RightDrawerTab::Search,
+            s.spaces_rail_collapsed,
+            if s.spaces_rail_collapsed {
+                s.chat.sync_status.kind.as_str()
+            } else {
+                ""
+            },
+            s.spaces_rail_collapsed && matches!(s.chat.connection, ConnectionStatus::Connected),
+            s.spaces_rail_collapsed && own_avatar_ready,
             &s.sidebar_filter_edit,
             s.avatar_media_ver,
             s.bubbles.revision,

@@ -77,49 +77,23 @@ pub(super) fn build_room_header(
         );
 
     if density != HeaderDensity::Tight && room.is_favourite {
-        title_row = title_row.child(ui_icon(&icons::STAR_FILLED, 12.0, pal.yellow));
+        title_row = title_row.child(ui_icon(
+            &icons::STAR_FILLED,
+            11.5,
+            pal.tint(pal.yellow, 0.72),
+        ));
     }
 
-    if density == HeaderDensity::Full {
-        let (effective_bridge, room_bridge_acc) =
-            s.chat.effective_bridge_for_room(&room.meta.room_id);
-        if let Some(ref bridge) = effective_bridge {
-            let acc = room_bridge_acc.as_ref();
-            let bc = pal.bridge_account_color(bridge, acc);
-            let badge_text = match acc.filter(|a| a.account_count > 1) {
-                Some(a) => format!("{} · {}", bridge.label(), a.label),
-                None => bridge.label().to_owned(),
-            };
-            title_row = title_row.child(
-                el().px(5.0)
-                    .py(1.5)
-                    .radius(pal.radii.micro)
-                    .fill(pal.tint(bc, 0.16))
-                    .child(text(badge_text).font(TYPE_BADGE).color(bc)),
-            );
-        } else if room.is_whatsapp_bot_room() {
-            title_row = title_row.child(
-                el().px(5.0)
-                    .py(1.5)
-                    .radius(pal.radii.micro)
-                    .fill(pal.tint(pal.green, 0.18))
-                    .child(text("MAUTRIX WA BOT").font(TYPE_BADGE).color(pal.green)),
-            );
-        }
-
-        if room.meta.is_encrypted() {
-            title_row = title_row.child(
-                row()
-                    .px(5.0)
-                    .py(1.5)
-                    .gap(3.0)
-                    .center_y()
-                    .radius(pal.radii.micro)
-                    .fill(pal.tint(pal.green, 0.12))
-                    .child(ui_icon(&icons::LOCK, 10.0, pal.green))
-                    .child(text("E2EE").font(TYPE_BADGE).color(pal.green)),
-            );
-        }
+    let (effective_bridge, room_bridge_acc) =
+        s.chat.effective_bridge_for_room(&room.meta.room_id);
+    if density == HeaderDensity::Full && effective_bridge.is_none() && room.is_whatsapp_bot_room() {
+        title_row = title_row.child(
+            el().px(5.0)
+                .py(1.5)
+                .radius(pal.radii.micro)
+                .fill(pal.tint(pal.green, 0.14))
+                .child(text("MAUTRIX WA BOT").font(TYPE_BADGE).color(pal.green)),
+        );
     }
 
     if density != HeaderDensity::Tight
@@ -133,18 +107,31 @@ pub(super) fn build_room_header(
                 .gap(3.0)
                 .center_y()
                 .radius(pal.radii.micro)
-                .fill(pal.tint(pal.purple, 0.16))
+                .fill(pal.tint(pal.purple, 0.14))
                 .child(ui_icon(&icons::TIMER, 11.0, pal.purple))
                 .child(text(label).font(TYPE_BADGE).color(pal.purple)),
         );
     }
 
-    let sub_line = if !topic.is_empty() {
+    let bridge_sub = effective_bridge.as_ref().map(|bridge| {
+        match room_bridge_acc.as_ref().filter(|a| a.account_count > 1) {
+            Some(a) => format!("{} · {}", bridge.label(), a.label),
+            None => bridge.label().to_owned(),
+        }
+    });
+    let is_generic_bridge_topic = !topic.is_empty()
+        && topic.to_ascii_lowercase().ends_with("private chat")
+        && bridge_sub.is_some();
+
+    let sub_line = if !topic.is_empty() && !is_generic_bridge_topic {
         topic.to_owned()
     } else if member_count > 2 {
-        format!("{member_count} members")
+        match &bridge_sub {
+            Some(b) => format!("{member_count} members · {b}"),
+            None => format!("{member_count} members"),
+        }
     } else {
-        String::new()
+        bridge_sub.unwrap_or_default()
     };
 
     let mut title_col = col()
@@ -155,14 +142,26 @@ pub(super) fn build_room_header(
         .gap(1.0)
         .on_press(|st: &mut UiState| st.toggle_room_info(RoomInfoSection::Overview))
         .child(title_row);
-    if !sub_line.is_empty() {
-        title_col = title_col.child(
-            text(sub_line)
-                .font(TYPE_SUB)
-                .color(pal.fg_muted)
-                .truncate()
-                .min_w(0.0),
-        );
+    if !sub_line.is_empty() || room.meta.is_encrypted() {
+        let mut sub_row = row().gap(5.0).center_y().min_w(0.0);
+        if room.meta.is_encrypted() {
+            sub_row = sub_row.child(
+                el().help("End-to-end encrypted")
+                    .child(ui_icon(&icons::LOCK, 10.5, pal.fg_muted)),
+            );
+        }
+        if !sub_line.is_empty() {
+            sub_row = sub_row.child(
+                text(sub_line)
+                    .font(TYPE_SUB)
+                    .color(pal.fg_muted)
+                    .truncate()
+                    .min_w(0.0),
+            );
+        } else {
+            sub_row = sub_row.child(text("Encrypted").font(TYPE_SUB).color(pal.fg_muted));
+        }
+        title_col = title_col.child(sub_row);
     }
 
     let info_open = s.right_drawer == RightDrawerTab::RoomInfo;

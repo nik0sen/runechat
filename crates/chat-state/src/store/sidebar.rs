@@ -78,10 +78,20 @@ impl ChatState {
                 if !filter_low.is_empty() && !name.to_ascii_lowercase().contains(&filter_low) {
                     return None;
                 }
+                let space_bridge = bridge_accounts.get(&r.meta.room_id);
+                let effective_bridge = r
+                    .bridge
+                    .clone()
+                    .or_else(|| space_bridge.map(|(b, _)| b.clone()));
+                let bridge_account = space_bridge
+                    .filter(|(b, _)| effective_bridge.as_ref() == Some(b))
+                    .map(|(_, acc)| acc.clone());
                 let typing_text = if r.typing_users.is_empty() {
                     None
                 } else if r.typing_users.len() == 1 {
-                    Some(format!("{} is typing…", r.resolve_member_name(&r.typing_users[0])))
+                    let raw_typer = r.resolve_member_name(&r.typing_users[0]);
+                    let clean_typer = strip_bridge_suffix(&raw_typer, effective_bridge.as_ref());
+                    Some(format!("{clean_typer} is typing…"))
                 } else {
                     Some(format!("{} people typing…", r.typing_users.len()))
                 };
@@ -92,14 +102,6 @@ impl ChatState {
                     .filter(|d| !d.is_empty())
                     .map(|d| truncate_preview(d, 56));
                 let has_draft = draft_preview.is_some();
-                let space_bridge = bridge_accounts.get(&r.meta.room_id);
-                let effective_bridge = r
-                    .bridge
-                    .clone()
-                    .or_else(|| space_bridge.map(|(b, _)| b.clone()));
-                let bridge_account = space_bridge
-                    .filter(|(b, _)| effective_bridge.as_ref() == Some(b))
-                    .map(|(_, acc)| acc.clone());
                 Some(SidebarRoomRow {
                     room_id: r.meta.room_id.clone(),
                     name,

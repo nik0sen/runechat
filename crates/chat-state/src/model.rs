@@ -82,6 +82,7 @@ pub enum MessageKind {
     Sticker,
     Location,
     Poll,
+    CallNotice,
     Redacted,
     DecryptionError,
     StateSummary,
@@ -266,7 +267,7 @@ pub struct BridgeAccount {
     pub account_count: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct PreviewReaction {
     pub emoji: String,
     pub from_other: bool,

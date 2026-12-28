@@ -255,6 +255,7 @@ pub enum UiAction {
     SaveLayoutPrefs {
         sidebar_width: f32,
         sidebar_sort: chat_state::SidebarSortOrder,
+        spaces_rail_collapsed: bool,
     },
     LoadInlineVideo {
         event_id: String,

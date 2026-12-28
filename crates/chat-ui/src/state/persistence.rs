@@ -157,11 +157,14 @@ struct LayoutPrefsFile {
     pub(super) sidebar_width: f32,
     #[serde(default)]
     sidebar_sort: Option<String>,
+    #[serde(default)]
+    spaces_rail_collapsed: bool,
 }
 
 pub(super) struct LoadedLayoutPrefs {
     pub(super) sidebar_width: Option<f32>,
     pub(super) sidebar_sort: chat_state::SidebarSortOrder,
+    pub(super) spaces_rail_collapsed: bool,
 }
 
 pub fn layout_prefs_path() -> Option<PathBuf> {
@@ -172,35 +175,48 @@ pub(super) fn load_layout_prefs() -> LoadedLayoutPrefs {
     let default_prefs = || LoadedLayoutPrefs {
         sidebar_width: None,
         sidebar_sort: chat_state::SidebarSortOrder::default(),
+        spaces_rail_collapsed: false,
     };
-    let Some(path) = layout_prefs_path() else {
-        return default_prefs();
-    };
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return default_prefs();
-    };
-    let prefs = match serde_json::from_str::<LayoutPrefsFile>(&raw) {
-        Ok(p) => p,
-        Err(e) => {
-            warn!(path = %path.display(), error = %e, "failed to parse layout.json; using defaults");
+    #[cfg(test)]
+    {
+        default_prefs()
+    }
+    #[cfg(not(test))]
+    {
+        let Some(path) = layout_prefs_path() else {
             return default_prefs();
+        };
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            return default_prefs();
+        };
+        let prefs = match serde_json::from_str::<LayoutPrefsFile>(&raw) {
+            Ok(p) => p,
+            Err(e) => {
+                warn!(path = %path.display(), error = %e, "failed to parse layout.json; using defaults");
+                return default_prefs();
+            }
+        };
+        let sidebar_width = (prefs.sidebar_width.is_finite()
+            && (SIDEBAR_WIDTH_MIN..=SIDEBAR_WIDTH_MAX).contains(&prefs.sidebar_width))
+        .then_some(prefs.sidebar_width.round());
+        let sidebar_sort = prefs
+            .sidebar_sort
+            .as_deref()
+            .and_then(chat_state::SidebarSortOrder::parse)
+            .unwrap_or_default();
+        LoadedLayoutPrefs {
+            sidebar_width,
+            sidebar_sort,
+            spaces_rail_collapsed: prefs.spaces_rail_collapsed,
         }
-    };
-    let sidebar_width = (prefs.sidebar_width.is_finite()
-        && (SIDEBAR_WIDTH_MIN..=SIDEBAR_WIDTH_MAX).contains(&prefs.sidebar_width))
-    .then_some(prefs.sidebar_width.round());
-    let sidebar_sort = prefs
-        .sidebar_sort
-        .as_deref()
-        .and_then(chat_state::SidebarSortOrder::parse)
-        .unwrap_or_default();
-    LoadedLayoutPrefs {
-        sidebar_width,
-        sidebar_sort,
     }
 }
 
-pub fn save_layout_prefs_sync(sidebar_width: f32, sidebar_sort: chat_state::SidebarSortOrder) {
+pub fn save_layout_prefs_sync(
+    sidebar_width: f32,
+    sidebar_sort: chat_state::SidebarSortOrder,
+    spaces_rail_collapsed: bool,
+) {
     let Some(path) = layout_prefs_path() else {
         return;
     };
@@ -209,6 +225,7 @@ pub fn save_layout_prefs_sync(sidebar_width: f32, sidebar_sort: chat_state::Side
             .round()
             .clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX),
         sidebar_sort: Some(sidebar_sort.as_str().to_owned()),
+        spaces_rail_collapsed,
     };
     if let Ok(json) = serde_json::to_string_pretty(&payload)
         && let Err(e) = write_private_atomic(&path, json.as_bytes())

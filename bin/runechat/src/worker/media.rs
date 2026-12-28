@@ -242,6 +242,15 @@ pub(super) async fn handle_media_action(
             })
             .await;
         }
+        UiAction::SaveEmojiPrefs {
+            skin_tone,
+            frecency,
+        } => {
+            let _ = tokio::task::spawn_blocking(move || {
+                chat_ui::state::save_emoji_prefs_sync(skin_tone, &frecency);
+            })
+            .await;
+        }
         UiAction::LoadInlineVideo {
             event_id,
             mxc,

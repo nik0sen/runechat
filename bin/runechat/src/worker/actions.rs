@@ -287,6 +287,7 @@ pub(super) async fn handle_action(
         | UiAction::SaveGifFavorites { .. }
         | UiAction::SaveDrafts { .. }
         | UiAction::SaveLayoutPrefs { .. }
+        | UiAction::SaveEmojiPrefs { .. }
         | UiAction::LoadInlineVideo { .. }
         | UiAction::FetchGifPreview { .. }
         | UiAction::SendGif { .. }

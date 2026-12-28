@@ -194,6 +194,12 @@ pub struct TimelineMessage {
     pub poll: Option<PollProjection>,
     pub link_previews: Vec<LinkPreviewData>,
     pub read_by: Vec<ReadReceiptBadge>,
+    /// Display names of other human participants who have read up to or past this own message
+    /// (sorted deterministically; empty on non-own messages).
+    pub seen_by_others: Vec<String>,
+    /// True on the trailing own message of a burst (or right before delivery/read state changes)
+    /// so the timeline renders a single calm `✓`/`✓✓` at the bottom-right without per-line spam.
+    pub show_own_receipt: bool,
     pub unread_marker_above: bool,
     pub reply_to: Option<ReplyQuote>,
     pub thread_root: Option<String>,

@@ -41,7 +41,6 @@ pub(crate) struct MessageRowMemoKey {
     row_flags: u32,
     media_state: u8,
     lp_mask: u8,
-    rr_mask: u8,
     copied_hash: u64,
     audio_tick: (bool, bool, bool, bool, bool, u32, bool),
     video_state: u16,
@@ -104,12 +103,6 @@ pub(crate) fn message_row_memo_key(
     for (idx, lp) in msg.link_previews.iter().take(8).enumerate() {
         if st.is_media_ready(lp.image_mxc.as_deref(), false) {
             lp_mask |= 1u8 << idx;
-        }
-    }
-    let mut rr_mask: u8 = 0;
-    for (idx, rr) in msg.read_by.iter().take(5).enumerate() {
-        if rr.avatar_mxc.is_none() || st.is_media_ready(rr.avatar_mxc.as_deref(), true) {
-            rr_mask |= 1u8 << idx;
         }
     }
 
@@ -184,7 +177,6 @@ pub(crate) fn message_row_memo_key(
         row_flags,
         media_state,
         lp_mask,
-        rr_mask,
         copied_hash,
         audio_tick,
         video_state,

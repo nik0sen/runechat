@@ -234,6 +234,56 @@ pub fn save_layout_prefs_sync(
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct EmojiPrefsFile {
+    #[serde(default)]
+    skin_tone: u8,
+    #[serde(default)]
+    frecency: HashMap<String, f64>,
+}
+
+pub fn emoji_prefs_path() -> Option<PathBuf> {
+    Some(data_dir_path()?.join("emoji_prefs.json"))
+}
+
+pub(super) fn load_emoji_prefs() -> (u8, HashMap<String, f64>) {
+    #[cfg(test)]
+    {
+        (0, HashMap::new())
+    }
+    #[cfg(not(test))]
+    {
+        let Some(path) = emoji_prefs_path() else {
+            return (0, HashMap::new());
+        };
+        let Ok(raw) = std::fs::read_to_string(&path) else {
+            return (0, HashMap::new());
+        };
+        match serde_json::from_str::<EmojiPrefsFile>(&raw) {
+            Ok(p) => (p.skin_tone.min(5), p.frecency),
+            Err(e) => {
+                warn!(path = %path.display(), error = %e, "failed to parse emoji_prefs.json; using defaults");
+                (0, HashMap::new())
+            }
+        }
+    }
+}
+
+pub fn save_emoji_prefs_sync(skin_tone: u8, frecency: &HashMap<String, f64>) {
+    let Some(path) = emoji_prefs_path() else {
+        return;
+    };
+    let payload = EmojiPrefsFile {
+        skin_tone: skin_tone.min(5),
+        frecency: frecency.clone(),
+    };
+    if let Ok(json) = serde_json::to_string_pretty(&payload)
+        && let Err(e) = write_private_atomic(&path, json.as_bytes())
+    {
+        warn!(path = %path.display(), error = %e, "failed to save emoji_prefs.json");
+    }
+}
+
 pub fn format_video_secs(secs: f64) -> String {
     if !secs.is_finite() || secs <= 0.0 {
         return "0:00".to_owned();

@@ -1382,3 +1382,69 @@ fn sidebar_stays_at_top_when_favourites_arrive_after_initial_chats() {
         fav_hdr.rect
     );
 }
+
+#[test]
+fn smart_emoji_picker_search_frecency_skin_tones_and_modal_render() {
+    use crate::modals::emoji_catalog::{
+        EmojiCategory, apply_skin_tone, frequent_entries, normalize_emoji_base, search_emojis,
+    };
+
+    let mut frecency = std::collections::HashMap::new();
+    // Multi-word + bilingual + emoticon search
+    assert_eq!(search_emojis("blue heart", &frecency, 5)[0].glyph, "💙");
+    assert_eq!(search_emojis("<3", &frecency, 5)[0].glyph, "❤️");
+    assert!(
+        search_emojis("gracias", &frecency, 8)
+            .iter()
+            .any(|e| e.glyph == "🙏")
+    );
+
+    // Frecency promotes personally used emoji to #1
+    frecency.insert("🚀".to_owned(), 40.0);
+    assert_eq!(frequent_entries(&frecency, 5)[0].glyph, "🚀");
+
+    // Skin-tone modifier applies cleanly & normalizes back to base
+    let thumbs = search_emojis("thumbsup", &frecency, 1)[0];
+    let toned = apply_skin_tone(thumbs, 3);
+    assert_eq!(toned, "👍🏽");
+    assert_eq!(normalize_emoji_base(&toned), "👍");
+
+    // Headless UI test: open emoji picker, switch category & skin tone, render cleanly
+    let mut st = UiState::new("https://matrix.example.org");
+    st.chat.set_connection(ConnectionStatus::Connected);
+    st.chat.set_client_state(ClientState {
+        is_logged_in: true,
+        is_verified: true,
+        user_id: "@alice:matrix.example.org".to_owned(),
+        ..Default::default()
+    });
+    st.chat.initialized = true;
+    let mut sync = SyncComplete::default();
+    sync.rooms.insert(
+        "!room:srv".to_owned(),
+        SyncRoom {
+            meta: Some(RoomMeta {
+                room_id: "!room:srv".to_owned(),
+                name: Some("General".to_owned()),
+                sorting_timestamp: 1_700_000_000_000,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    st.chat.apply_sync_complete(sync);
+    st.chat.selected_room_id = Some("!room:srv".to_owned());
+
+    let mut rt = Runtime::new(st, view, (1280.0, 800.0), Env::new(true, 1.0));
+    rt.update(|s, tx| s.open_emoji_picker(EmojiPickerTarget::Composer, tx));
+    rt.frame(0.1);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("emoji-picker-modal")));
+
+    rt.click("emoji-cat-Hands");
+    rt.frame(0.2);
+    assert_eq!(rt.state.emoji_picker.category, EmojiCategory::Gestures);
+
+    rt.click("emoji-tone-2");
+    rt.frame(0.3);
+    assert_eq!(rt.state.emoji_picker.skin_tone, 2);
+}

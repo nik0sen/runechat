@@ -164,27 +164,29 @@ fn resolve_autocomplete(s: &UiState, room: &RoomState) -> Option<AutocompleteSta
         }
     }
 
-    // 4. `:emoji` shortcode completion
+    // 4. `:emoji` shortcode completion (backed by the full smart bilingual + frecency catalog!)
     if let Some(query) = last_word.strip_prefix(':')
         && query.len() >= 2
         && !query.contains(':')
     {
-        let q = query.to_ascii_lowercase();
-        let items: Vec<AutocompleteCandidate> = EMOJI_SHORTCODES
-            .iter()
-            .filter(|(code, _)| code.contains(&q))
-            .take(8)
-            .map(|&(code, em)| AutocompleteCandidate {
-                replace_prefix: Some(':'),
-                replacement: format!("{em} "),
-                primary: format!(":{code}:"),
-                secondary: String::new(),
-                avatar_mxc: None,
-                avatar_seed: String::new(),
-                is_room_ping: false,
-                emoji_glyph: Some(em),
-            })
-            .collect();
+        let tone = s.emoji_picker.skin_tone;
+        let items: Vec<AutocompleteCandidate> =
+            crate::modals::emoji_catalog::search_emojis(query, &s.emoji_picker.frecency, 8)
+                .into_iter()
+                .map(|entry| {
+                    let glyph = crate::modals::emoji_catalog::apply_skin_tone(entry, tone);
+                    AutocompleteCandidate {
+                        replace_prefix: Some(':'),
+                        replacement: format!("{glyph} "),
+                        primary: format!(":{}:", entry.shortcode),
+                        secondary: entry.name.to_owned(),
+                        avatar_mxc: None,
+                        avatar_seed: String::new(),
+                        is_room_ping: false,
+                        emoji_glyph: Some(entry.glyph),
+                    }
+                })
+                .collect();
         if !items.is_empty() {
             return Some(AutocompleteState {
                 is_emoji_strip: true,
@@ -198,6 +200,9 @@ fn resolve_autocomplete(s: &UiState, room: &RoomState) -> Option<AutocompleteSta
 }
 
 fn apply_autocomplete_candidate(st: &mut UiState, cand: &AutocompleteCandidate, tx: &mut Tx) {
+    if let Some(em) = cand.emoji_glyph {
+        st.record_emoji_use(em);
+    }
     if let Some(prefix) = cand.replace_prefix {
         st.replace_composer_last_token(prefix, &cand.replacement, tx);
     } else {
@@ -254,42 +259,6 @@ pub(super) const WA_BOT_COMMANDS: [(&str, &str, &str); 9] = [
     ("!wa open ", "!wa open <phone>", "Open existing portal chat"),
     ("!wa set-relay", "!wa set-relay", "Configure bridge relay mode"),
 ];
-
-const EMOJI_SHORTCODES: [(&str, &str); 32] = [
-    ("thumbsup", "👍"),
-    ("thumbsdown", "👎"),
-    ("heart", "❤️"),
-    ("fire", "🔥"),
-    ("joy", "😂"),
-    ("rofl", "🤣"),
-    ("smile", "😊"),
-    ("wink", "😉"),
-    ("thinking", "🤔"),
-    ("eyes", "👀"),
-    ("clap", "👏"),
-    ("pray", "🙏"),
-    ("100", "💯"),
-    ("rocket", "🚀"),
-    ("tada", "🎉"),
-    ("check", "✅"),
-    ("x", "❌"),
-    ("warning", "⚠️"),
-    ("sob", "😭"),
-    ("angry", "😡"),
-    ("mindblown", "🤯"),
-    ("sunglasses", "😎"),
-    ("shrug", "🤷"),
-    ("wave", "👋"),
-    ("ok", "👌"),
-    ("muscle", "💪"),
-    ("sparkles", "✨"),
-    ("star", "⭐"),
-    ("bug", "🐛"),
-    ("coffee", "☕"),
-    ("pin", "📌"),
-    ("lock", "🔒"),
-];
-
 
 pub(super) fn handle_autocomplete_key(st: &mut UiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let ac = st

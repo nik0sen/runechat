@@ -147,6 +147,38 @@ impl RoomState {
                 }
             }
         }
+        // Per-other-human highest timeline position reached (via either `m.read` or sending a message),
+        // used to mark own messages as seen (`✓✓`) even after subsequent messages move the cursor.
+        let mut other_human_watermark: HashMap<String, usize> = HashMap::new();
+        for (pos, &(_, eid)) in self.timeline_order.iter().enumerate() {
+            if let Some(ev) = self.events_by_rowid.get(&eid)
+                && !ev.sender.is_empty()
+                && ev.sender != own_user_id
+                && !BridgeKind::is_bridge_bot_mxid(&ev.sender, self.bridge_bot_user_id.as_deref())
+            {
+                let entry = other_human_watermark.entry(ev.sender.clone()).or_insert(pos);
+                if pos > *entry {
+                    *entry = pos;
+                }
+            }
+        }
+        for (uid, &(ev_pos, _, _)) in &latest_receipt_per_user {
+            if let Some(pos) = ev_pos {
+                let entry = other_human_watermark.entry(uid.clone()).or_insert(pos);
+                if pos > *entry {
+                    *entry = pos;
+                }
+            }
+        }
+        let mut sorted_watermarks: Vec<(String, String, usize)> = other_human_watermark
+            .into_iter()
+            .map(|(uid, pos)| {
+                let name = self.resolve_member_name(&uid);
+                (uid, name, pos)
+            })
+            .collect();
+        sorted_watermarks.sort_by(|a, b| a.0.cmp(&b.0));
+
         let mut receipts_by_event: HashMap<String, Vec<ReadReceiptBadge>> = HashMap::new();
         for (uid, (_, _, raw_ev_id)) in latest_receipt_per_user {
             let target_ev_id = effective_display_id
@@ -180,7 +212,7 @@ impl RoomState {
         let mut prev_date = String::new();
         let mut prev_was_fully_read = false;
 
-        for &(tid, eid) in &self.timeline_order {
+        for (tl_pos, &(tid, eid)) in self.timeline_order.iter().enumerate() {
             let Some(ev) = self.events_by_rowid.get(&eid) else {
                 continue;
             };
@@ -202,6 +234,20 @@ impl RoomState {
                 &prev_date,
                 today,
             );
+            if msg.is_own {
+                let seen: Vec<String> = sorted_watermarks
+                    .iter()
+                    .filter(|(_, _, wm_pos)| *wm_pos >= tl_pos)
+                    .map(|(_, name, _)| name.clone())
+                    .collect();
+                if !seen.is_empty() {
+                    let mut h = DefaultHasher::new();
+                    msg.revision.hash(&mut h);
+                    seen.hash(&mut h);
+                    msg.revision = h.finish();
+                    msg.seen_by_others = seen;
+                }
+            }
             if prev_was_fully_read && !msg.is_own {
                 msg.unread_marker_above = true;
                 msg.grouped_with_prev = false;
@@ -220,6 +266,37 @@ impl RoomState {
                 prev_ts = msg.timestamp;
             }
             out.push(msg);
+        }
+
+        // Mark only the trailing message of each own burst (or before a read-state transition)
+        // to display the bottom-right `✓`/`✓✓` status indicator without per-line clutter.
+        for i in 0..out.len() {
+            if !out[i].is_own
+                || out[i].is_pending
+                || out[i].send_error.is_some()
+                || matches!(
+                    out[i].kind,
+                    MessageKind::Redacted | MessageKind::StateSummary | MessageKind::CallNotice
+                )
+            {
+                continue;
+            }
+            let cur_seen = !out[i].seen_by_others.is_empty();
+            let next_same_own_burst = out.get(i + 1).is_some_and(|next| {
+                next.is_own
+                    && !next.is_pending
+                    && next.send_error.is_none()
+                    && !matches!(
+                        next.kind,
+                        MessageKind::Redacted | MessageKind::StateSummary | MessageKind::CallNotice
+                    )
+                    && !next.show_date_divider
+                    && (!next.seen_by_others.is_empty() == cur_seen)
+            });
+            if !next_same_own_burst {
+                out[i].show_own_receipt = true;
+                out[i].revision = out[i].revision.wrapping_mul(0x100000001b3) ^ 0x517c_c1b7_2722_0a95;
+            }
         }
 
         let prefix_mutated = out.len() < self.projected.len()
@@ -722,6 +799,8 @@ impl RoomState {
             poll,
             link_previews,
             read_by,
+            seen_by_others: Vec::new(),
+            show_own_receipt: false,
             unread_marker_above: false,
             reply_to,
             thread_root: ev.thread_root().map(str::to_owned),

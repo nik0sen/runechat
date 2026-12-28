@@ -1709,11 +1709,15 @@ fn read_receipts_hide_sender_resolve_skipped_relations_and_keep_watermark() {
 
     let room = &st.rooms["!r:ex"];
     assert_eq!(room.projected.len(), 2);
-    // $m1 (mine): Charlie didn't move backwards, Alice's cursor is on $m2.
+    // $m1 (mine): Charlie didn't move backwards, Alice's cursor is on $m2,
+    // and both Alice & Charlie have read past $m1 so `seen_by_others` lists both!
     assert!(room.projected[0].read_by.is_empty());
-    // $m2 (Alice's): Alice's own receipt is hidden, Charlie's reaction receipt resolves onto $m2!
+    assert_eq!(room.projected[0].seen_by_others.len(), 2);
+    // $m2 (Alice's): Alice's own receipt is hidden, Charlie's reaction receipt resolves onto $m2;
+    // `seen_by_others` stays empty on other people's messages.
     assert_eq!(room.projected[1].read_by.len(), 1);
     assert_eq!(room.projected[1].read_by[0].user_id, "@charlie:ex");
+    assert!(room.projected[1].seen_by_others.is_empty());
     // Watermark for PiP ✓✓ covers $m1 (index 0) because other humans have read through index 1.
     assert_eq!(room.max_other_read_projected_index("@me:ex"), Some(1));
 }

@@ -26,7 +26,7 @@ use rune::{Image, ImageCache, Live, LiveText, SecretInput, TextEdit, Tx, WakeKey
 use rune_kit::ImageZoom;
 
 use crate::theme::{Palette, ThemeConfig};
-use persistence::{load_drafts, load_gif_favorites, load_layout_prefs};
+use persistence::{load_drafts, load_emoji_prefs, load_gif_favorites, load_layout_prefs};
 
 pub const TOAST_WAKE: WakeKey = WakeKey::new(1);
 pub const GIF_DEBOUNCE_WAKE: WakeKey = WakeKey::new(2);
@@ -111,6 +111,7 @@ pub struct UiState {
 
     // Modal & drawer inputs
     pub emoji_search_edit: TextEdit,
+    pub emoji_picker: EmojiPickerState,
     pub gif_search_edit: TextEdit,
     pub gif_picker: GifPickerState,
     pub gif_previews: HashMap<String, Image>,
@@ -176,6 +177,7 @@ impl UiState {
         let mut login_homeserver = TextEdit::default();
         login_homeserver.replace_text(default_homeserver.to_owned());
         let layout_prefs = load_layout_prefs();
+        let (emoji_skin_tone, emoji_frecency) = load_emoji_prefs();
         let mut chat = ChatState::default();
         chat.drafts = load_drafts();
         chat.sidebar_sort = layout_prefs.sidebar_sort;
@@ -228,6 +230,11 @@ impl UiState {
             search_edit: TextEdit::default(),
             switcher_edit: TextEdit::default(),
             emoji_search_edit: TextEdit::default(),
+            emoji_picker: EmojiPickerState {
+                skin_tone: emoji_skin_tone,
+                frecency: emoji_frecency,
+                ..Default::default()
+            },
             gif_search_edit: TextEdit::default(),
             gif_picker: GifPickerState {
                 favorites: load_gif_favorites(),

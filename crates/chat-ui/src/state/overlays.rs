@@ -103,8 +103,88 @@ impl UiState {
 
     pub fn open_emoji_picker(&mut self, target: EmojiPickerTarget, tx: &mut Tx) {
         self.emoji_search_edit.replace_text(String::new());
+        self.emoji_picker.category = crate::modals::emoji_catalog::EmojiCategory::Frequent;
+        self.emoji_picker.selected_idx = 0;
+        self.emoji_picker.hovered_glyph = None;
         self.active_modal = Some(ActiveModal::EmojiPicker { target });
         tx.focus("emoji-search-input", false);
+    }
+
+    /// Boosts an emoji's frecency score (with gentle exponential decay on prior scores)
+    /// and persists updated preferences to disk.
+    pub fn record_emoji_use(&mut self, glyph: &str) {
+        let base = crate::modals::emoji_catalog::normalize_emoji_base(glyph);
+        if base.is_empty() {
+            return;
+        }
+        for score in self.emoji_picker.frecency.values_mut() {
+            *score *= 0.97;
+        }
+        *self.emoji_picker.frecency.entry(base).or_insert(0.0) += 10.0;
+        if self.emoji_picker.frecency.len() > 120 {
+            let mut entries: Vec<(String, f64)> = self.emoji_picker.frecency.drain().collect();
+            entries.sort_by(|a, b| b.1.total_cmp(&a.1));
+            entries.truncate(100);
+            self.emoji_picker.frecency = entries.into_iter().collect();
+        }
+        self.emit(UiAction::SaveEmojiPrefs {
+            skin_tone: self.emoji_picker.skin_tone,
+            frecency: self.emoji_picker.frecency.clone(),
+        });
+    }
+
+    pub fn set_emoji_skin_tone(&mut self, tone: u8) {
+        let clamped = tone.min(5);
+        if self.emoji_picker.skin_tone == clamped {
+            return;
+        }
+        self.emoji_picker.skin_tone = clamped;
+        self.emit(UiAction::SaveEmojiPrefs {
+            skin_tone: clamped,
+            frecency: self.emoji_picker.frecency.clone(),
+        });
+    }
+
+    pub fn pick_emoji_for_target(
+        &mut self,
+        target: &EmojiPickerTarget,
+        glyph: String,
+        keep_open: bool,
+        tx: &mut Tx,
+    ) {
+        self.record_emoji_use(&glyph);
+        match target {
+            EmojiPickerTarget::Reaction { room_id, event_id } => {
+                self.active_modal = None;
+                let own_ev = self
+                    .chat
+                    .rooms
+                    .get(room_id)
+                    .and_then(|r| r.projected.iter().find(|m| m.event_id == *event_id))
+                    .and_then(|m| {
+                        m.reactions
+                            .iter()
+                            .find(|p| p.key == glyph)
+                            .and_then(|p| p.own_event_id.clone())
+                    });
+                self.emit(UiAction::ToggleReaction {
+                    room_id: room_id.clone(),
+                    target_event_id: event_id.clone(),
+                    emoji: glyph,
+                    own_reaction_event_id: own_ev,
+                });
+                tx.focus("composer-input", false);
+            }
+            EmojiPickerTarget::Composer => {
+                if !keep_open {
+                    self.active_modal = None;
+                }
+                self.insert_composer_text(&glyph, tx);
+                if keep_open {
+                    tx.focus("emoji-search-input", false);
+                }
+            }
+        }
     }
 
     pub fn close_active_modal(&mut self, tx: &mut Tx) {

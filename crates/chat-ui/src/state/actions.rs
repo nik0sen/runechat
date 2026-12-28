@@ -257,6 +257,10 @@ pub enum UiAction {
         sidebar_sort: chat_state::SidebarSortOrder,
         spaces_rail_collapsed: bool,
     },
+    SaveEmojiPrefs {
+        skin_tone: u8,
+        frecency: HashMap<String, f64>,
+    },
     LoadInlineVideo {
         event_id: String,
         mxc: String,
@@ -288,6 +292,15 @@ pub enum GifTab {
     Trending,
     Search,
     Favorites,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct EmojiPickerState {
+    pub category: crate::modals::emoji_catalog::EmojiCategory,
+    pub selected_idx: usize,
+    pub hovered_glyph: Option<String>,
+    pub skin_tone: u8,
+    pub frecency: HashMap<String, f64>,
 }
 
 #[derive(Debug, Clone, Default)]

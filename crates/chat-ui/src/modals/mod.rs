@@ -3,6 +3,7 @@
 
 mod dialogs;
 mod emoji;
+pub mod emoji_catalog;
 mod gif;
 mod menus;
 mod organize;

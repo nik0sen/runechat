@@ -158,6 +158,43 @@ pub(super) fn build_message_row_opts(
     let name_prof = clean_sender_name.to_owned();
     let av_prof = msg.sender_avatar.clone();
 
+    // Subtle bottom-right delivery/read checkmark on the trailing message of your own burst
+    // (never next to your username; fades cleanly out on row hover so the action toolbar has the right edge).
+    let own_receipt_badge: Option<El> = if !in_thread_panel && msg.show_own_receipt {
+        let (ic, col_ic, tip) = if !msg.seen_by_others.is_empty() {
+            let mut names: Vec<String> = msg
+                .seen_by_others
+                .iter()
+                .take(5)
+                .map(|n| strip_bridge_suffix(n, room_bridge.as_ref()).to_owned())
+                .collect();
+            if msg.seen_by_others.len() > 5 {
+                names.push(format!("+{} more", msg.seen_by_others.len() - 5));
+            }
+            (
+                &icons::CHECK_CHECK,
+                pal.tint(pal.blue, 0.85),
+                format!("Seen by {}", names.join(", ")),
+            )
+        } else {
+            (
+                &icons::CHECK,
+                pal.tint(pal.fg_muted, 0.55),
+                "Sent".to_owned(),
+            )
+        };
+        Some(
+            el().pin(None, None, Some(8.0), Some(4.0))
+                .size(16.0, 14.0)
+                .center()
+                .group_opacity(1.0, 0.0)
+                .help(tip)
+                .child(ui_icon(ic, 12.0, col_ic)),
+        )
+    } else {
+        None
+    };
+
     let left_col = if msg.grouped_with_prev {
         col()
             .w(gutter_w)
@@ -418,9 +455,9 @@ pub(super) fn build_message_row_opts(
         content_col = content_col.child(err_row);
     }
 
-    // Reactions strip (uniform 23pt pill height; trailing + add-reaction reveals on row hover)
+    // Quiet reaction chips (redundant inline `+` removed; add reactions live in the hover toolbar)
     if !msg.reactions.is_empty() {
-        let mut react_row = row().w_full().flex_wrap().gap(5.0).pt(3.0);
+        let mut react_row = row().w_full().flex_wrap().gap(4.0).pt(3.0);
         for pill in &msg.reactions {
             let active = pill.own_event_id.is_some();
             let rid = room_id.to_owned();
@@ -429,26 +466,29 @@ pub(super) fn build_message_row_opts(
             let own_ev = pill.own_event_id.clone();
             react_row = react_row.child(
                 row()
-                    .h(23.0)
-                    .px(7.0)
-                    .gap(4.5)
+                    .h(21.0)
+                    .px(6.5)
+                    .gap(4.0)
                     .center_y()
-                    .radius(pal.radii.pill)
+                    .radius(10.5)
                     .fill(if active {
-                        pal.tint(pal.accent, 0.10)
+                        pal.tint(pal.accent, 0.08)
                     } else {
-                        pal.bg_mid
+                        pal.tint(pal.bg_mid, 0.78)
                     })
                     .hover_fill(pal.bg_elevated)
                     .border(
                         1.0,
                         if active {
-                            pal.tint(pal.accent, 0.38)
+                            pal.tint(pal.accent, 0.26)
                         } else {
                             pal.border_subtle
                         },
                     )
                     .on_press(move |st: &mut UiState| {
+                        if own_ev.is_none() {
+                            st.record_emoji_use(&emoji);
+                        }
                         st.emit(UiAction::ToggleReaction {
                             room_id: rid.clone(),
                             target_event_id: eid.clone(),
@@ -456,36 +496,14 @@ pub(super) fn build_message_row_opts(
                             own_reaction_event_id: own_ev.clone(),
                         });
                     })
-                    .child(text(&pill.key).font(ui_style(12.5, 400.0)).color(pal.fg))
+                    .child(text(&pill.key).font(ui_style(12.0, 400.0)).color(pal.fg))
                     .child(
                         text(pill.count.to_string())
                             .font(TYPE_TIME)
-                            .color(if active { pal.accent } else { pal.fg_muted }),
+                            .color(if active { pal.fg } else { pal.fg_muted }),
                     ),
             );
         }
-        let rid_add = room_id.to_owned();
-        let eid_add = msg.event_id.clone();
-        react_row = react_row.child(
-            el().size(26.0, 23.0)
-                .center()
-                .radius(pal.radii.pill)
-                .fill(pal.bg_mid)
-                .hover_fill(pal.bg_elevated)
-                .border(1.0, pal.border_subtle)
-                .group_opacity(0.0, 1.0)
-                .help("Add Reaction")
-                .on_press(move |st: &mut UiState, tx: &mut Tx| {
-                    st.open_emoji_picker(
-                        EmojiPickerTarget::Reaction {
-                            room_id: rid_add.clone(),
-                            event_id: eid_add.clone(),
-                        },
-                        tx,
-                    );
-                })
-                .child(ui_icon(&icons::SMILE_PLUS, 12.5, pal.fg_muted)),
-        );
         content_col = content_col.child(react_row);
     }
 
@@ -517,47 +535,6 @@ pub(super) fn build_message_row_opts(
                     .child(ui_icon(&icons::CHEVRON_RIGHT, 12.0, pal.blue)),
             ),
         );
-    }
-
-    // Compact read receipt footer inside content_col (never stranded far-right or occluded by hover toolbar!)
-    if !in_thread_panel && !msg.read_by.is_empty() {
-        let mut names: Vec<String> = msg
-            .read_by
-            .iter()
-            .take(5)
-            .map(|r| strip_bridge_suffix(&r.display_name, room_bridge.as_ref()).to_owned())
-            .collect();
-        if msg.read_by.len() > 5 {
-            names.push(format!("+{} more", msg.read_by.len() - 5));
-        }
-        let seen_tip = format!("Seen by {}", names.join(", "));
-        let mut rr_cluster = row().pt(2.0).gap(3.0).center_y().help(seen_tip);
-        // In 1:1 DMs, the partner's avatar already communicates "Seen"; keep subtle double-check in groups.
-        if msg.is_own && !is_dm {
-            rr_cluster = rr_cluster.child(ui_icon(
-                &icons::CHECK_CHECK,
-                11.5,
-                pal.tint(pal.blue, 0.72),
-            ));
-        }
-        for reader in msg.read_by.iter().take(5) {
-            rr_cluster = rr_cluster.child(build_avatar(
-                s,
-                reader.avatar_mxc.as_deref(),
-                &reader.display_name,
-                &reader.user_id,
-                14.0,
-                pal,
-            ));
-        }
-        if msg.read_by.len() > 5 {
-            rr_cluster = rr_cluster.child(
-                text(format!("+{}", msg.read_by.len() - 5))
-                    .font(TYPE_TIME)
-                    .color(pal.fg_muted),
-            );
-        }
-        content_col = content_col.child(rr_cluster);
     }
 
     let rid_ctx = room_id.to_owned();
@@ -611,7 +588,8 @@ pub(super) fn build_message_row_opts(
             }
         })
         .child(left_col)
-        .child(content_col);
+        .child(content_col)
+        .children(own_receipt_badge);
 
     // Compact frosted hover action toolbar pinned cleanly above the message text
     if is_real {
@@ -677,6 +655,9 @@ fn build_hover_toolbar(
             .find(|r| r.key == emoji)
             .and_then(|r| r.own_event_id.clone());
         bar = bar.child(toolbar_emoji_btn(emoji, pal, move |st, _| {
+            if own_ev.is_none() {
+                st.record_emoji_use(emoji);
+            }
             st.emit(UiAction::ToggleReaction {
                 room_id: rid.clone(),
                 target_event_id: eid.clone(),

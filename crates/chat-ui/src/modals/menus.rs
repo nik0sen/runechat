@@ -5,7 +5,7 @@ use super::{action_pill, modal_shell};
 
 use chat_state::{MessageKind, strip_bridge_suffix};
 use rune::{
-    El, Tx, el, row, text, text_input,
+    El, FileDialogOptions, ScrollSpec, Tx, col, el, row, text, text_input,
 };
 
 use crate::icons::{self, menu_divider, menu_row, ui_icon};
@@ -23,31 +23,59 @@ pub(super) fn build_message_menu(
     room_id: &str,
     event_id: &str,
     selected_text: Option<&str>,
+    target_bundle_item: bool,
     pal: &Palette,
 ) -> El {
     let msg = s
         .chat
         .rooms
         .get(room_id)
-        .and_then(|r| r.projected.iter().find(|m| m.event_id == event_id));
+        .and_then(|r| r.projected.iter().find(|m| m.contains_event_id(event_id)));
     let Some(msg) = msg else {
         return modal_shell("msg-menu-empty", 260.0, "Message", pal);
+    };
+
+    let is_bundle = matches!(msg.kind, MessageKind::MediaAlbum | MessageKind::FileBundle)
+        && msg.bundle_items.len() > 1;
+    let target_item = if target_bundle_item && is_bundle {
+        msg.bundle_item_by_event_id(event_id)
+    } else {
+        None
+    };
+    let all_bundle_event_ids: Vec<String> = if is_bundle {
+        msg.bundle_items
+            .iter()
+            .filter(|b| !b.event_id.starts_with('~'))
+            .map(|b| b.event_id.clone())
+            .collect()
+    } else {
+        Vec::new()
     };
 
     let rid = room_id.to_owned();
     let eid = event_id.to_owned();
     let (room_bridge, _) = s.chat.effective_bridge_for_room(room_id);
     let sender = strip_bridge_suffix(&msg.sender_name, room_bridge.as_ref()).to_owned();
-    let preview: String = msg
-        .media_caption
-        .as_deref()
+    let preview: String = target_item
+        .and_then(|it| {
+            it.caption
+                .as_deref()
+                .or(msg.media_caption.as_deref())
+                .or(it.filename.as_deref())
+        })
+        .or(msg.media_caption.as_deref())
         .unwrap_or(&msg.body)
         .chars()
         .take(72)
         .collect();
-    let copy_text = msg
-        .media_caption
-        .clone()
+    let copy_text = target_item
+        .and_then(|it| {
+            it.caption
+                .clone()
+                .or_else(|| msg.media_caption.clone())
+                .or_else(|| it.filename.clone())
+        })
+        .or_else(|| msg.media_caption.clone())
         .unwrap_or_else(|| msg.body.clone());
     let link = format!("https://matrix.to/#/{rid}/{eid}");
     let is_pinned = msg.is_pinned;
@@ -61,7 +89,106 @@ pub(super) fn build_message_menu(
     let edit_src = msg.edit_source.clone();
     let root_id = msg.thread_root.clone().unwrap_or_else(|| eid.clone());
 
-    let mut card = modal_shell("msg-menu-modal", 276.0, "Message Actions", pal);
+    let modal_title = if let Some(item) = target_item {
+        if let Some(ref name) = item.filename {
+            let trimmed: String = name.chars().take(24).collect();
+            if name.chars().count() > 24 {
+                format!("{trimmed}…")
+            } else {
+                trimmed
+            }
+        } else if matches!(msg.kind, MessageKind::MediaAlbum) {
+            "Photo Actions".to_owned()
+        } else {
+            "File Actions".to_owned()
+        }
+    } else if is_bundle {
+        msg.body.clone()
+    } else {
+        "Message Actions".to_owned()
+    };
+
+    let shell = modal_shell("msg-menu-modal", 276.0, &modal_title, pal);
+    let mut card = col()
+        .w_full()
+        .max_h(520.0)
+        .gap(3.0)
+        .scroll(ScrollSpec::default());
+
+    // Item-specific media actions when right-clicking a photo tile or file row inside a bundle
+    if let Some(item) = target_item
+        && let Some(ref mxc) = item.mxc
+    {
+        let fname = item
+            .filename
+            .clone()
+            .unwrap_or_else(|| {
+                if matches!(msg.kind, MessageKind::MediaAlbum) {
+                    "image.png".to_owned()
+                } else {
+                    "attachment.bin".to_owned()
+                }
+            });
+        let mxc_open = mxc.clone();
+        let keys_open = item.keys.clone();
+        let enc = item.encrypted;
+        let fname_open = fname.clone();
+        let mxc_save = mxc.clone();
+        let keys_save = item.keys.clone();
+        let fname_save = fname.clone();
+
+        card = card.child(menu_row(
+            &icons::ARROW_UP_RIGHT,
+            "Open Externally",
+            false,
+            pal,
+            move |st, tx| {
+                st.emit(UiAction::OpenMediaExternally {
+                    mxc: mxc_open.clone(),
+                    encrypted: enc,
+                    keys: keys_open.clone(),
+                    filename: fname_open.clone(),
+                });
+                st.close_active_modal(tx);
+            },
+        ));
+        card = card.child(menu_row(&icons::DOWNLOAD, "Save As…", false, pal, move |_, tx| {
+            let mxc_cb = mxc_save.clone();
+            let k_cb = keys_save.clone();
+            tx.save_file(
+                FileDialogOptions {
+                    title: "Save file".into(),
+                    file_name: Some(fname_save.clone()),
+                    ..Default::default()
+                },
+                move |st: &mut UiState, res, _| {
+                    st.active_modal = None;
+                    if let Ok(Some(dest)) = res {
+                        st.emit(UiAction::SaveMediaToPath {
+                            mxc: mxc_cb,
+                            encrypted: enc,
+                            keys: k_cb,
+                            dest,
+                        });
+                    }
+                },
+            );
+        }));
+        if matches!(msg.kind, MessageKind::MediaAlbum) {
+            let cache_key = UiState::media_cache_key(mxc, false);
+            if let Some(im) = s.loaded_images.get(&cache_key).cloned()
+                && im.size().is_some()
+                && im.error().is_none()
+            {
+                card = card.child(menu_row(&icons::COPY, "Copy Image", false, pal, move |st, tx| {
+                    tx.copy_image(&im);
+                    st.set_toast_tx("Copied image to clipboard", tx);
+                    st.close_active_modal(tx);
+                }));
+            }
+        }
+        card = card.child(menu_divider(pal));
+    }
     if let Some(sel) = selected_text.filter(|t| !t.trim().is_empty()) {
         let sel_owned = sel.to_owned();
         card = card
@@ -189,18 +316,46 @@ pub(super) fn build_message_menu(
         }));
 
     if is_own {
-        card = card
-            .child(menu_divider(pal))
-            .child(menu_row(&icons::TRASH_2, "Delete / Redact", true, pal, move |st, _| {
+        card = card.child(menu_divider(pal));
+        if target_item.is_some() || !is_bundle {
+            let rid_del = rid.clone();
+            let eid_del = eid.clone();
+            let del_label = if is_bundle {
+                "Delete Item"
+            } else {
+                "Delete / Redact"
+            };
+            card = card.child(menu_row(&icons::TRASH_2, del_label, true, pal, move |st, _| {
                 st.active_modal = None;
                 st.emit(UiAction::RedactEvent {
-                    room_id: rid.clone(),
-                    event_id: eid.clone(),
+                    room_id: rid_del.clone(),
+                    event_id: eid_del.clone(),
                 });
             }));
+        }
+        if is_bundle && !all_bundle_event_ids.is_empty() {
+            let count = all_bundle_event_ids.len();
+            let rid_all = rid.clone();
+            let ids_all = all_bundle_event_ids;
+            card = card.child(menu_row(
+                &icons::TRASH_2,
+                &format!("Delete All ({count})"),
+                true,
+                pal,
+                move |st, _| {
+                    st.active_modal = None;
+                    for id in &ids_all {
+                        st.emit(UiAction::RedactEvent {
+                            room_id: rid_all.clone(),
+                            event_id: id.clone(),
+                        });
+                    }
+                },
+            ));
+        }
     }
 
-    card
+    shell.child(card)
 }
 
 pub(super) fn build_room_menu(s: &UiState, room_id: &str, pal: &Palette) -> El {

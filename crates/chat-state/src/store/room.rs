@@ -364,20 +364,79 @@ impl RoomState {
         out
     }
 
-    pub fn media_gallery_items(&self) -> Vec<&TimelineMessage> {
+    pub fn projected_row_key_for_event(&self, event_id: &str) -> Option<&str> {
         self.projected
             .iter()
-            .rev()
-            .filter(|m| {
-                matches!(
-                    m.kind,
-                    MessageKind::Image
-                        | MessageKind::Video
-                        | MessageKind::Audio
-                        | MessageKind::File
-                )
-            })
-            .collect()
+            .find(|m| m.contains_event_id(event_id))
+            .map(|m| m.event_id.as_str())
+    }
+
+    pub fn media_gallery_items(&self) -> Vec<MediaGalleryItem> {
+        let mut out = Vec::new();
+        for m in self.projected.iter().rev() {
+            match m.kind {
+                MessageKind::MediaAlbum | MessageKind::FileBundle => {
+                    let item_kind = if matches!(m.kind, MessageKind::MediaAlbum) {
+                        MessageKind::Image
+                    } else {
+                        MessageKind::File
+                    };
+                    for item in m.bundle_items.iter().rev() {
+                        out.push(MediaGalleryItem {
+                            event_id: item.event_id.clone(),
+                            sender_name: m.sender_name.clone(),
+                            time_label: item.time_label.clone(),
+                            kind: item_kind.clone(),
+                            body: item
+                                .filename
+                                .clone()
+                                .unwrap_or_else(|| m.body.clone()),
+                            media_mxc: item.mxc.clone(),
+                            media_encrypted: item.encrypted,
+                            media_keys: item.keys.clone(),
+                            media_thumb_mxc: None,
+                            media_thumb_encrypted: false,
+                            media_thumb_keys: None,
+                            media_filename: item.filename.clone(),
+                            media_caption: item
+                                .caption
+                                .clone()
+                                .or_else(|| m.media_caption.clone()),
+                            media_mimetype: item.mimetype.clone(),
+                            media_size: item.size,
+                            media_dims: item.dims,
+                            audio_duration_ms: None,
+                        });
+                    }
+                }
+                MessageKind::Image
+                | MessageKind::Video
+                | MessageKind::Audio
+                | MessageKind::File => {
+                    out.push(MediaGalleryItem {
+                        event_id: m.event_id.clone(),
+                        sender_name: m.sender_name.clone(),
+                        time_label: m.time_label.clone(),
+                        kind: m.kind.clone(),
+                        body: m.body.clone(),
+                        media_mxc: m.media_mxc.clone(),
+                        media_encrypted: m.media_encrypted,
+                        media_keys: m.media_keys.clone(),
+                        media_thumb_mxc: m.media_thumb_mxc.clone(),
+                        media_thumb_encrypted: m.media_thumb_encrypted,
+                        media_thumb_keys: m.media_thumb_keys.clone(),
+                        media_filename: m.media_filename.clone(),
+                        media_caption: m.media_caption.clone(),
+                        media_mimetype: m.media_mimetype.clone(),
+                        media_size: m.media_size,
+                        media_dims: m.media_dims,
+                        audio_duration_ms: m.audio_duration_ms,
+                    });
+                }
+                _ => {}
+            }
+        }
+        out
     }
 
     pub fn edit_history_for(&self, root_event_id: &str) -> Vec<EditRevision> {
@@ -679,10 +738,16 @@ impl RoomState {
         if let Some(last) = self.projected.last() {
             let label = match last.kind {
                 MessageKind::Image => last.media_caption.as_deref().unwrap_or("Photo"),
+                MessageKind::MediaAlbum => last.media_caption.as_deref().unwrap_or(last.body.as_str()),
                 MessageKind::Video => last.media_caption.as_deref().unwrap_or("Video"),
                 MessageKind::Audio => "Voice note",
                 MessageKind::Sticker => "Sticker",
-                MessageKind::File => last.media_filename.as_deref().unwrap_or("File"),
+                MessageKind::File => last
+                    .media_caption
+                    .as_deref()
+                    .or(last.media_filename.as_deref())
+                    .unwrap_or("File"),
+                MessageKind::FileBundle => last.media_caption.as_deref().unwrap_or(last.body.as_str()),
                 _ => last.body.as_str(),
             };
             return truncate_preview(label, 72);

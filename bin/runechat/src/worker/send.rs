@@ -366,43 +366,141 @@ async fn send_message_flow(
     );
 
     if !attachments.is_empty() {
+        const MAX_CONCURRENT_UPLOADS: usize = 3;
+        let total = attachments.len();
+        let sem = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_UPLOADS));
+        let mut uploads = tokio::task::JoinSet::new();
+
         for (idx, att) in attachments.into_iter().enumerate() {
-            match client
-                .upload_media(att.bytes, &att.filename, &att.mime, is_encrypted, false)
-                .await
-            {
-                Ok(base_content) => {
-                    let caption = if idx == 0 && !text.is_empty() {
-                        escape_leading_slash(&text)
-                    } else {
-                        String::new()
-                    };
-                    let params = SendMessageParams {
-                        room_id: room_id.to_owned(),
-                        base_content: Some(base_content),
-                        text: caption,
-                        relates_to: if idx == 0 { relates_to.clone() } else { None },
-                        mentions: if idx == 0 { mentions.clone() } else { None },
-                        url_previews: Vec::new(),
-                        extra: None,
-                    };
-                    match client.send_message(params).await {
-                        Ok(ev) => {
-                            handle.update(move |st, _| {
-                                st.chat.apply_local_echo(ev);
-                                st.queue_visible_media();
-                            });
-                        }
-                        Err(e) => {
-                            let msg = format!("Send media failed: {e}");
-                            handle.update(move |st, tx| st.set_toast_tx(msg, tx));
-                        }
+            let sem_c = Arc::clone(&sem);
+            let client_c = client.clone();
+            uploads.spawn(async move {
+                let _permit = sem_c.acquire_owned().await.ok();
+                let fname = att.filename.clone();
+                let res = client_c
+                    .upload_media(att.bytes, &att.filename, &att.mime, is_encrypted, false)
+                    .await;
+                (idx, fname, res)
+            });
+        }
+
+        let mut ordered: Vec<Option<(String, Value)>> = vec![None; total];
+        while let Some(joined) = uploads.join_next().await {
+            match joined {
+                Ok((idx, fname, Ok(base_content))) => {
+                    if idx < ordered.len() {
+                        ordered[idx] = Some((fname, base_content));
                     }
                 }
-                Err(e) => {
-                    let msg = format!("Upload failed ({}): {e}", att.filename);
+                Ok((_idx, fname, Err(e))) => {
+                    let msg = format!("Upload failed ({fname}): {e}");
                     handle.update(move |st, tx| st.set_toast_tx(msg, tx));
                 }
+                Err(e) => {
+                    warn!("upload task join error: {e}");
+                }
+            }
+        }
+
+        let uploaded: Vec<(String, Value)> = ordered.into_iter().flatten().collect();
+        if uploaded.is_empty() {
+            if !text.is_empty() {
+                let rid_restore = room_id.to_owned();
+                let text_restore = text.clone();
+                handle.update(move |st, tx| {
+                    if st.chat.selected_room_id.as_deref() == Some(rid_restore.as_str())
+                        && st.composer_edit.text.trim().is_empty()
+                    {
+                        st.composer_edit.replace_text(text_restore);
+                    }
+                    st.set_toast_tx("Upload failed — message restored", tx);
+                });
+            }
+            return;
+        }
+
+        let last_idx = uploaded.len() - 1;
+        let mut any_sent = false;
+        let mut caption_delivered = false;
+        for (send_idx, (_fname, base_content)) in uploaded.into_iter().enumerate() {
+            let is_first = send_idx == 0;
+            let is_last = send_idx == last_idx;
+            let item_relates = build_relates_to(
+                if is_first { reply_to.as_deref() } else { None },
+                None,
+                thread_root.as_deref(),
+            );
+            let caption = if is_last && !text.is_empty() {
+                escape_leading_slash(&text)
+            } else {
+                String::new()
+            };
+            let item_mentions = if is_last && !text.is_empty() {
+                mentions.clone()
+            } else {
+                None
+            };
+            let params = SendMessageParams {
+                room_id: room_id.to_owned(),
+                base_content: Some(base_content),
+                text: caption,
+                relates_to: item_relates,
+                mentions: item_mentions,
+                url_previews: Vec::new(),
+                extra: None,
+            };
+            match client.send_message(params).await {
+                Ok(ev) => {
+                    any_sent = true;
+                    if is_last {
+                        caption_delivered = true;
+                    }
+                    handle.update(move |st, _| {
+                        st.chat.apply_local_echo(ev);
+                        st.queue_visible_media();
+                    });
+                }
+                Err(e) => {
+                    let msg = format!("Send media failed: {e}");
+                    handle.update(move |st, tx| st.set_toast_tx(msg, tx));
+                }
+            }
+        }
+
+        // If the final attachment failed to send after earlier ones already landed,
+        // deliver the accompanying text as a trailing message so it is never lost.
+        if !caption_delivered && !text.is_empty() {
+            if any_sent {
+                let fallback_relates = build_relates_to(None, None, thread_root.as_deref());
+                let params = SendMessageParams {
+                    room_id: room_id.to_owned(),
+                    base_content: None,
+                    text: escape_leading_slash(&text),
+                    relates_to: fallback_relates,
+                    mentions,
+                    url_previews: Vec::new(),
+                    extra: None,
+                };
+                match client.send_message(params).await {
+                    Ok(ev) => {
+                        handle.update(move |st, _| st.chat.apply_local_echo(ev));
+                    }
+                    Err(e) => {
+                        let msg = format!("Send message failed: {e}");
+                        handle.update(move |st, tx| st.set_toast_tx(msg, tx));
+                    }
+                }
+            } else {
+                let rid_restore = room_id.to_owned();
+                let text_restore = text.clone();
+                handle.update(move |st, tx| {
+                    if st.chat.selected_room_id.as_deref() == Some(rid_restore.as_str())
+                        && st.composer_edit.text.trim().is_empty()
+                    {
+                        st.composer_edit.replace_text(text_restore);
+                    }
+                    st.set_toast_tx("Send failed — message restored", tx);
+                });
             }
         }
         return;

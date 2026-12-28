@@ -240,6 +240,7 @@ pub struct BubbleMessageSnapshot {
     pub time_label: String,
     pub body: String,
     pub kind: MessageKind,
+    pub bundle_count: usize,
     pub media_caption: Option<String>,
     pub media_image: Option<Image>,
     pub media_mxc: Option<String>,

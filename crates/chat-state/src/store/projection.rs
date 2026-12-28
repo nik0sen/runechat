@@ -268,6 +268,8 @@ impl RoomState {
             out.push(msg);
         }
 
+        collapse_media_bundles(&mut out);
+
         // Mark only the trailing message of each own burst (or before a read-state transition)
         // to display the bottom-right `✓`/`✓✓` status indicator without per-line clutter.
         for i in 0..out.len() {
@@ -328,6 +330,9 @@ impl RoomState {
         let mut event_to_proj: HashMap<&str, usize> = HashMap::with_capacity(self.projected.len());
         for (idx, msg) in self.projected.iter().enumerate() {
             event_to_proj.insert(msg.event_id.as_str(), idx);
+            for item in &msg.bundle_items {
+                event_to_proj.insert(item.event_id.as_str(), idx);
+            }
             if msg.sender != own_user_id
                 && !BridgeKind::is_bridge_bot_mxid(&msg.sender, self.bridge_bot_user_id.as_deref())
             {
@@ -789,6 +794,7 @@ impl RoomState {
             media_mimetype: display_ev.media_mimetype().map(str::to_owned),
             media_size: display_ev.media_size(),
             media_dims: display_ev.media_dimensions(),
+            bundle_items: Vec::new(),
             audio_duration_ms: display_ev.audio_duration_ms(),
             audio_waveform: display_ev.audio_waveform(),
             is_forwarded,
@@ -815,4 +821,182 @@ impl RoomState {
             revision: rev_hash,
         }
     }
+}
+
+const MAX_BUNDLE_ITEMS: usize = 10;
+const MAX_BUNDLE_ADJACENT_GAP_MS: i64 = 60_000;
+const MAX_BUNDLE_POST_HEAD_CAPTION_GAP_MS: i64 = 15_000;
+const MAX_BUNDLE_TOTAL_SPAN_MS: i64 = 180_000;
+
+fn is_bundle_eligible_kind(kind: &MessageKind) -> bool {
+    matches!(kind, MessageKind::Image | MessageKind::File)
+}
+
+fn is_bundle_eligible_msg(msg: &TimelineMessage) -> bool {
+    is_bundle_eligible_kind(&msg.kind)
+        && !msg.has_spoiler
+        && msg.send_error.is_none()
+        && !msg.is_pinned
+        && msg.thread_reply_count == 0
+}
+
+fn to_bundle_item(msg: &TimelineMessage) -> BundleItem {
+    BundleItem {
+        event_id: msg.event_id.clone(),
+        rowid: msg.rowid,
+        timeline_rowid: msg.timeline_rowid,
+        timestamp: msg.timestamp,
+        time_label: msg.time_label.clone(),
+        mxc: msg.media_mxc.clone(),
+        encrypted: msg.media_encrypted,
+        keys: msg.media_keys.clone(),
+        filename: msg.media_filename.clone(),
+        mimetype: msg.media_mimetype.clone(),
+        size: msg.media_size,
+        dims: msg.media_dims,
+        caption: msg.media_caption.clone(),
+        is_pending: msg.is_pending,
+    }
+}
+
+fn flush_bundle_run(run: &mut Vec<TimelineMessage>, dst: &mut Vec<TimelineMessage>) {
+    if run.is_empty() {
+        return;
+    }
+    if run.len() == 1 {
+        dst.push(run.remove(0));
+        return;
+    }
+    let is_album = matches!(run[0].kind, MessageKind::Image);
+    let count = run.len();
+    let bundle_items: Vec<BundleItem> = run.iter().map(to_bundle_item).collect();
+
+    // Hoist the single caption from either item #0 (WhatsApp receive) or the tail (RuneChat/Element send).
+    let mut hoisted_caption: Option<String> = None;
+    let mut hoisted_caption_md: Option<String> = None;
+    for m in run.iter() {
+        if m.media_caption.is_some() {
+            hoisted_caption = m.media_caption.clone();
+            hoisted_caption_md = m.media_caption_markdown.clone();
+            break;
+        }
+    }
+
+    let tail_seen = run
+        .last()
+        .map(|m| m.seen_by_others.clone())
+        .unwrap_or_default();
+    let any_pending = bundle_items.iter().any(|i| i.is_pending);
+
+    let mut read_by_map: HashMap<String, ReadReceiptBadge> = HashMap::new();
+    for m in run.iter() {
+        for rr in &m.read_by {
+            read_by_map.entry(rr.user_id.clone()).or_insert_with(|| rr.clone());
+        }
+    }
+    let mut merged_read_by: Vec<ReadReceiptBadge> = read_by_map.into_values().collect();
+    merged_read_by.sort_by(|a, b| a.user_id.cmp(&b.user_id));
+
+    let mut head = run.remove(0);
+    run.clear();
+
+    head.kind = if is_album {
+        MessageKind::MediaAlbum
+    } else {
+        MessageKind::FileBundle
+    };
+    head.body = if is_album {
+        format!("{count} photos")
+    } else {
+        format!("{count} files")
+    };
+    head.markdown_body = head.body.clone();
+    head.media_caption = hoisted_caption;
+    head.media_caption_markdown = hoisted_caption_md;
+    head.seen_by_others = tail_seen;
+    head.read_by = merged_read_by;
+    head.is_pending = any_pending;
+    head.bundle_items = bundle_items;
+
+    let mut h = DefaultHasher::new();
+    head.revision.hash(&mut h);
+    std::mem::discriminant(&head.kind).hash(&mut h);
+    head.bundle_items.len().hash(&mut h);
+    for item in &head.bundle_items {
+        item.event_id.hash(&mut h);
+        item.rowid.hash(&mut h);
+        item.mxc.hash(&mut h);
+        item.is_pending.hash(&mut h);
+    }
+    head.media_caption_markdown.hash(&mut h);
+    head.is_pending.hash(&mut h);
+    head.is_edited.hash(&mut h);
+    head.seen_by_others.hash(&mut h);
+    for rr in &head.read_by {
+        rr.user_id.hash(&mut h);
+    }
+    head.revision = h.finish();
+
+    dst.push(head);
+}
+
+/// Collapses consecutive same-sender `Image` or `File` bursts into cohesive `MediaAlbum`
+/// or `FileBundle` rows while preserving row-key stability on `items[0]` and hoisting any
+/// single caption (from either item #0 or the tail item) cleanly to the bottom of the group.
+pub fn collapse_media_bundles(out: &mut Vec<TimelineMessage>) {
+    if out.len() < 2 {
+        return;
+    }
+    let source = std::mem::take(out);
+    let mut result = Vec::with_capacity(source.len());
+    let mut run: Vec<TimelineMessage> = Vec::new();
+    let mut caption_at_tail = false;
+
+    for msg in source {
+        if let Some(first) = run.first() {
+            let prev = run.last().unwrap_or(first);
+            let run_has_cap = run.iter().any(|m| m.media_caption.is_some());
+            let next_has_cap = msg.media_caption.is_some();
+            // Use a tighter adjacent gap after an already-captioned head item (ample for
+            // WhatsApp album bursts while avoiding false merges in normal chat).
+            let max_adj_gap = if run_has_cap {
+                MAX_BUNDLE_POST_HEAD_CAPTION_GAP_MS
+            } else {
+                MAX_BUNDLE_ADJACENT_GAP_MS
+            };
+            let can_merge = !caption_at_tail
+                && run.len() < MAX_BUNDLE_ITEMS
+                && is_bundle_eligible_msg(&msg)
+                && msg.kind == first.kind
+                && msg.sender == first.sender
+                && !msg.show_date_divider
+                && !msg.unread_marker_above
+                && msg.reply_to.is_none()
+                && msg.is_forwarded == first.is_forwarded
+                && msg.thread_root == first.thread_root
+                && msg.reactions.is_empty()
+                && (msg.timestamp - prev.timestamp).abs() <= max_adj_gap
+                && (msg.timestamp - first.timestamp).abs() <= MAX_BUNDLE_TOTAL_SPAN_MS
+                && !(run_has_cap && next_has_cap);
+
+            if can_merge {
+                if !run_has_cap && next_has_cap {
+                    caption_at_tail = true;
+                }
+                run.push(msg);
+                continue;
+            }
+            flush_bundle_run(&mut run, &mut result);
+            caption_at_tail = false;
+        }
+
+        if is_bundle_eligible_msg(&msg) {
+            run.push(msg);
+        } else {
+            result.push(msg);
+        }
+    }
+    flush_bundle_run(&mut run, &mut result);
+
+    *out = result;
 }

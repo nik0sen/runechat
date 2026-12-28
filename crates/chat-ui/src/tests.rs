@@ -974,6 +974,7 @@ fn pip_card_long_unbroken_url_wraps_inside_bubble_and_keeps_timestamp_visible() 
                 time_label: "21:34".into(),
                 body: "Gracias!".into(),
                 kind: chat_state::MessageKind::Text,
+                bundle_count: 0,
                 media_caption: None,
                 media_image: None,
                 media_mxc: None,
@@ -1004,6 +1005,7 @@ fn pip_card_long_unbroken_url_wraps_inside_bubble_and_keeps_timestamp_visible() 
                 time_label: "21:35".into(),
                 body: long_url.into(),
                 kind: chat_state::MessageKind::Text,
+                bundle_count: 0,
                 media_caption: None,
                 media_image: None,
                 media_mxc: None,
@@ -1447,4 +1449,179 @@ fn smart_emoji_picker_search_frecency_skin_tones_and_modal_render() {
     rt.click("emoji-tone-2");
     rt.frame(0.3);
     assert_eq!(rt.state.emoji_picker.skin_tone, 2);
+}
+
+#[test]
+fn multi_attachment_album_file_bundle_lightbox_and_composer_tray() {
+    let mut st = UiState::new("https://matrix.example.org");
+    st.chat.set_connection(ConnectionStatus::Connected);
+    st.chat.set_client_state(ClientState {
+        is_logged_in: true,
+        is_verified: true,
+        user_id: "@me:srv".to_owned(),
+        ..Default::default()
+    });
+    st.chat.initialized = true;
+
+    let base_ts = 1_735_000_000_000i64;
+    let mut events = Vec::new();
+    // 6-photo album (tests 2x2 with +2 overflow scrim)
+    for i in 0..6 {
+        let mut content = serde_json::json!({
+            "msgtype": "m.image",
+            "url": format!("mxc://srv/img{i}"),
+            "filename": format!("photo-{}.jpg", i + 1),
+            "body": if i == 0 { "Weekend album".to_owned() } else { format!("photo-{}.jpg", i + 1) },
+            "info": { "mimetype": "image/jpeg", "w": 1600, "h": 1200, "size": 300_000 }
+        });
+        if i > 0 {
+            content.as_object_mut().unwrap().remove("filename");
+        }
+        events.push(
+            serde_json::from_value(serde_json::json!({
+                "rowid": i + 1,
+                "timeline_rowid": i + 1,
+                "room_id": "!room:srv",
+                "event_id": format!("$img{i}"),
+                "sender": "@alice:srv",
+                "type": "m.room.message",
+                "timestamp": base_ts + i * 1_000,
+                "content": content
+            }))
+            .unwrap(),
+        );
+    }
+    // 2-PDF file bundle with caption on tail item
+    events.push(
+        serde_json::from_value(serde_json::json!({
+            "rowid": 10,
+            "timeline_rowid": 10,
+            "room_id": "!room:srv",
+            "event_id": "$pdf1",
+            "sender": "@me:srv",
+            "type": "m.room.message",
+            "timestamp": base_ts + 20_000,
+            "content": {
+                "msgtype": "m.file",
+                "url": "mxc://srv/pdf1",
+                "body": "proposal-v1.pdf",
+                "info": { "mimetype": "application/pdf", "size": 2_000_000 }
+            }
+        }))
+        .unwrap(),
+    );
+    events.push(
+        serde_json::from_value(serde_json::json!({
+            "rowid": 11,
+            "timeline_rowid": 11,
+            "room_id": "!room:srv",
+            "event_id": "$pdf2",
+            "sender": "@me:srv",
+            "type": "m.room.message",
+            "timestamp": base_ts + 21_000,
+            "content": {
+                "msgtype": "m.file",
+                "url": "mxc://srv/pdf2",
+                "filename": "proposal-v2.pdf",
+                "body": "Check both documents",
+                "info": { "mimetype": "application/pdf", "size": 533_000 }
+            }
+        }))
+        .unwrap(),
+    );
+
+    let timeline: Vec<gomuks_client::TimelineTuple> = events
+        .iter()
+        .map(|e: &gomuks_client::MatrixEvent| gomuks_client::TimelineTuple {
+            timeline_rowid: e.rowid,
+            event_rowid: e.rowid,
+        })
+        .collect();
+
+    let mut sync = SyncComplete::default();
+    sync.rooms.insert(
+        "!room:srv".to_owned(),
+        SyncRoom {
+            meta: Some(RoomMeta {
+                room_id: "!room:srv".to_owned(),
+                name: Some("Project".to_owned()),
+                sorting_timestamp: base_ts + 21_000,
+                ..Default::default()
+            }),
+            timeline,
+            events,
+            ..Default::default()
+        },
+    );
+    st.chat.apply_sync_complete(sync);
+    st.chat.selected_room_id = Some("!room:srv".to_owned());
+
+    // Stage 2 files in composer to verify docked staging tray + Clear all
+    st.push_staged_file(
+        "spec.pdf".to_owned(),
+        "application/pdf".to_owned(),
+        vec![1u8; 2048],
+        None,
+    );
+    st.push_staged_file(
+        "diagram.png".to_owned(),
+        "image/png".to_owned(),
+        vec![2u8; 4096],
+        None,
+    );
+
+    let mut rt = Runtime::new(st, view, (1280.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.1);
+
+    let els = rt.elements();
+    assert!(
+        els.iter().any(|e| e.key.as_deref() == Some("staged-attachments-tray")),
+        "expected docked staging tray in composer"
+    );
+    assert!(
+        els.iter().any(|e| e.key.as_deref() == Some("$img0")),
+        "expected MediaAlbum row anchored on $img0"
+    );
+    assert!(
+        els.iter().any(|e| e.key.as_deref() == Some("$pdf1")),
+        "expected FileBundle row anchored on $pdf1"
+    );
+
+    // Clicking "Clear all" empties staged attachments and collapses the docked tray cleanly
+    rt.click("staged-clear-all");
+    rt.frame(0.2);
+    assert!(rt.state.chat.staged_attachments.is_empty());
+    assert!(
+        !rt.elements()
+            .iter()
+            .any(|e| e.key.as_deref() == Some("staged-attachments-tray") && !e.exiting)
+    );
+
+    // Lightbox opens photo #1 of 6 by event_id and steps cleanly to #2 of 6
+    rt.update(|s, _| {
+        s.open_lightbox_event(
+            Some("$img0".to_owned()),
+            "mxc://srv/img0".to_owned(),
+            false,
+            None,
+            "photo-1.jpg".to_owned(),
+            Some("Weekend album".to_owned()),
+            Some((1600, 1200)),
+        );
+    });
+    assert_eq!(rt.state.lightbox.as_ref().and_then(|l| l.album_counter), Some((1, 6)));
+    assert_eq!(
+        rt.state.lightbox.as_ref().and_then(|l| l.event_id.as_deref()),
+        Some("$img0")
+    );
+    assert!(rt.state.step_lightbox(1));
+    assert_eq!(rt.state.lightbox.as_ref().and_then(|l| l.album_counter), Some((2, 6)));
+    assert_eq!(
+        rt.state.lightbox.as_ref().and_then(|l| l.event_id.as_deref()),
+        Some("$img1")
+    );
+    assert_eq!(
+        rt.state.lightbox.as_ref().map(|l| l.mxc.as_str()),
+        Some("mxc://srv/img1")
+    );
 }

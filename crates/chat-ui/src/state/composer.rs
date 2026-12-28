@@ -423,6 +423,7 @@ impl UiState {
     }
 
     pub fn start_edit(&mut self, event_id: String, current_text: String, tx: &mut Tx) {
+        self.clear_staged_attachments();
         let preview: String = current_text.chars().take(72).collect();
         self.chat.composer_target = ComposerTarget::Edit {
             event_id,
@@ -508,6 +509,9 @@ impl UiState {
     }
 
     pub fn stage_pasted_image(&mut self, png_bytes: Vec<u8>, w: u32, h: u32) {
+        if matches!(self.chat.composer_target, ComposerTarget::Edit { .. }) {
+            self.chat.composer_target = ComposerTarget::Normal;
+        }
         let id = self.chat.next_attachment_id;
         self.chat.next_attachment_id += 1;
         if let Some(cache) = self.images.as_ref() {
@@ -552,12 +556,16 @@ impl UiState {
         if bytes.is_empty() {
             return;
         }
+        if matches!(self.chat.composer_target, ComposerTarget::Edit { .. }) {
+            self.chat.composer_target = ComposerTarget::Normal;
+        }
         let id = self.chat.next_attachment_id;
         self.chat.next_attachment_id += 1;
         if mime.starts_with("image/")
             && let Some(cache) = self.images.as_ref()
         {
-            let thumb = cache.load_scaled(bytes.clone(), 64.0, 2.0);
+            let clean_bytes = super::sanitize_jpeg_empty_dht(bytes.clone());
+            let thumb = cache.load_scaled(clean_bytes, 64.0, 2.0);
             self.staged_thumbs.insert(id, thumb);
         }
         self.chat.staged_attachments.push(StagedAttachment {
@@ -589,7 +597,21 @@ impl UiState {
 
     pub fn remove_staged_attachment(&mut self, id: u64) {
         self.chat.staged_attachments.retain(|a| a.id != id);
-        self.staged_thumbs.remove(&id);
+        if let Some(img) = self.staged_thumbs.remove(&id)
+            && let Some(cache) = self.images.as_ref()
+        {
+            cache.evict(img.id());
+        }
+    }
+
+    pub fn clear_staged_attachments(&mut self) {
+        self.chat.staged_attachments.clear();
+        if let Some(cache) = self.images.as_ref() {
+            for img in self.staged_thumbs.values() {
+                cache.evict(img.id());
+            }
+        }
+        self.staged_thumbs.clear();
     }
 }
 

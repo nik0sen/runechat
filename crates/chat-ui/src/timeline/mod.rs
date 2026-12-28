@@ -10,6 +10,7 @@ mod video;
 
 #[cfg(test)]
 pub(crate) use audio::resolve_waveform_bars;
+pub(crate) use cards::{file_type_icon, friendly_file_type};
 pub use row::build_message_row;
 
 use self::header::{HeaderDensity, build_room_header};
@@ -40,6 +41,7 @@ pub(crate) struct MessageRowMemoKey {
     theme_ver: u64,
     row_flags: u32,
     media_state: u8,
+    album_media_bits: u32,
     lp_mask: u8,
     copied_hash: u64,
     audio_tick: (bool, bool, bool, bool, bool, u32, bool),
@@ -121,6 +123,26 @@ pub(crate) fn message_row_memo_key(
         0
     };
 
+    let mut album_media_bits: u32 = 0;
+    if matches!(msg.kind, MessageKind::MediaAlbum) {
+        for (idx, item) in msg.bundle_items.iter().take(10).enumerate() {
+            let code: u32 = if let Some(m) = item.mxc.as_deref() {
+                if st.is_media_failed(Some(m), false) {
+                    1
+                } else if st.is_media_ready(Some(m), false) {
+                    3
+                } else if st.is_media_loaded(Some(m), false) {
+                    2
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+            album_media_bits |= code << (idx * 2);
+        }
+    }
+
     let spoiler_open = st.revealed_spoilers.contains(&msg.event_id);
     let video_state: u16 = if matches!(msg.kind, MessageKind::Video) {
         let is_v_loading = st.loading_videos.contains(&msg.event_id);
@@ -176,6 +198,7 @@ pub(crate) fn message_row_memo_key(
         theme_ver,
         row_flags,
         media_state,
+        album_media_bits,
         lp_mask,
         copied_hash,
         audio_tick,

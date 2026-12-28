@@ -76,9 +76,11 @@ pub enum MessageKind {
     Emote,
     Notice,
     Image,
+    MediaAlbum,
     Video,
     Audio,
     File,
+    FileBundle,
     Sticker,
     Location,
     Poll,
@@ -86,6 +88,45 @@ pub enum MessageKind {
     Redacted,
     DecryptionError,
     StateSummary,
+}
+
+#[derive(Debug, Clone)]
+pub struct BundleItem {
+    pub event_id: String,
+    pub rowid: i64,
+    pub timeline_rowid: i64,
+    pub timestamp: i64,
+    pub time_label: String,
+    pub mxc: Option<String>,
+    pub encrypted: bool,
+    pub keys: Option<EncryptedFileKeys>,
+    pub filename: Option<String>,
+    pub mimetype: Option<String>,
+    pub size: Option<u64>,
+    pub dims: Option<(u32, u32)>,
+    pub caption: Option<String>,
+    pub is_pending: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct MediaGalleryItem {
+    pub event_id: String,
+    pub sender_name: String,
+    pub time_label: String,
+    pub kind: MessageKind,
+    pub body: String,
+    pub media_mxc: Option<String>,
+    pub media_encrypted: bool,
+    pub media_keys: Option<EncryptedFileKeys>,
+    pub media_thumb_mxc: Option<String>,
+    pub media_thumb_encrypted: bool,
+    pub media_thumb_keys: Option<EncryptedFileKeys>,
+    pub media_filename: Option<String>,
+    pub media_caption: Option<String>,
+    pub media_mimetype: Option<String>,
+    pub media_size: Option<u64>,
+    pub media_dims: Option<(u32, u32)>,
+    pub audio_duration_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -184,6 +225,8 @@ pub struct TimelineMessage {
     pub media_mimetype: Option<String>,
     pub media_size: Option<u64>,
     pub media_dims: Option<(u32, u32)>,
+    /// Grouped media items for `MessageKind::MediaAlbum` / `MessageKind::FileBundle` (len >= 2).
+    pub bundle_items: Vec<BundleItem>,
     pub audio_duration_ms: Option<u64>,
     pub audio_waveform: Vec<u16>,
     pub is_forwarded: bool,
@@ -212,6 +255,16 @@ pub struct TimelineMessage {
     pub grouped_with_prev: bool,
     pub show_date_divider: bool,
     pub revision: u64,
+}
+
+impl TimelineMessage {
+    pub fn contains_event_id(&self, eid: &str) -> bool {
+        self.event_id == eid || self.bundle_items.iter().any(|b| b.event_id == eid)
+    }
+
+    pub fn bundle_item_by_event_id(&self, eid: &str) -> Option<&BundleItem> {
+        self.bundle_items.iter().find(|b| b.event_id == eid)
+    }
 }
 
 #[derive(Debug, Clone)]

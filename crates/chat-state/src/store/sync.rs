@@ -535,6 +535,11 @@ impl ChatState {
             }
             out.push(msg);
         }
+        if out.len() > 2 {
+            let mut replies = out.split_off(1);
+            super::projection::collapse_media_bundles(&mut replies);
+            out.extend(replies);
+        }
         self.thread.messages = out;
         self.thread.revision = self.thread.revision.wrapping_add(1);
     }

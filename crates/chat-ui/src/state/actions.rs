@@ -396,6 +396,7 @@ pub struct VoiceRecordingUi {
 
 #[derive(Debug, Clone)]
 pub struct LightboxState {
+    pub event_id: Option<String>,
     pub mxc: String,
     pub cache_key: String,
     pub encrypted: bool,
@@ -403,6 +404,8 @@ pub struct LightboxState {
     pub filename: String,
     pub caption: Option<String>,
     pub dims: Option<(u32, u32)>,
+    /// `(1-based index, total)` when viewing a photo inside a grouped `MediaAlbum`.
+    pub album_counter: Option<(usize, usize)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -453,6 +456,7 @@ pub enum ActiveModal {
         room_id: String,
         event_id: String,
         selected_text: Option<String>,
+        target_bundle_item: bool,
     },
     RoomMenu {
         room_id: String,

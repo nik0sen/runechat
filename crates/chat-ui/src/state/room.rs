@@ -16,15 +16,16 @@ impl UiState {
         if switched {
             self.select_room(room_id, tx);
         }
-        let in_timeline = self
+        let row_key = self
             .chat
             .rooms
             .get(room_id)
-            .is_some_and(|r| r.projected.iter().any(|m| m.event_id == event_id));
-        if in_timeline {
+            .and_then(|r| r.projected_row_key_for_event(event_id))
+            .map(str::to_owned);
+        if let Some(key) = row_key {
             self.pending_jump_event_id = None;
-            self.highlight_event_id = Some((event_id.to_owned(), Instant::now()));
-            tx.scroll_center_in("chat-scroll", event_id.to_owned());
+            self.highlight_event_id = Some((key.clone(), Instant::now()));
+            tx.scroll_center_in("chat-scroll", key);
             tx.wake_after_key(HIGHLIGHT_WAKE, Duration::from_secs(2));
         } else {
             self.pending_jump_event_id = Some((room_id.to_owned(), event_id.to_owned()));
@@ -55,15 +56,16 @@ impl UiState {
             self.pending_jump_event_id = None;
             return;
         }
-        if self
+        if let Some(key) = self
             .chat
             .rooms
             .get(&rid)
-            .is_some_and(|r| r.projected.iter().any(|m| m.event_id == eid))
+            .and_then(|r| r.projected_row_key_for_event(&eid))
+            .map(str::to_owned)
         {
             self.pending_jump_event_id = None;
-            self.highlight_event_id = Some((eid.clone(), Instant::now()));
-            tx.scroll_center_in("chat-scroll", eid);
+            self.highlight_event_id = Some((key.clone(), Instant::now()));
+            tx.scroll_center_in("chat-scroll", key);
             tx.wake_after_key(HIGHLIGHT_WAKE, Duration::from_secs(2));
         }
     }
@@ -211,7 +213,8 @@ impl UiState {
         if let Some(cache) = self.images.as_ref() {
             for att in &self.chat.staged_attachments {
                 if att.mime.starts_with("image/") {
-                    let thumb = cache.load_scaled(att.bytes.clone(), 64.0, 2.0);
+                    let clean_bytes = super::sanitize_jpeg_empty_dht(att.bytes.clone());
+                    let thumb = cache.load_scaled(clean_bytes, 64.0, 2.0);
                     self.staged_thumbs.insert(att.id, thumb);
                 }
             }

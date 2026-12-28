@@ -276,7 +276,25 @@ impl UiState {
                 if let Some(av) = &msg.sender_avatar {
                     to_fetch.push((av.clone(), false, true, None));
                 }
-                if matches!(msg.kind, MessageKind::Image | MessageKind::Sticker)
+                if matches!(msg.kind, MessageKind::MediaAlbum) {
+                    if let Some(first) = msg.bundle_items.first()
+                        && let Some(mxc) = &first.mxc
+                    {
+                        to_fetch.push((
+                            mxc.clone(),
+                            first.encrypted,
+                            false,
+                            first.keys.clone(),
+                        ));
+                    } else if let Some(mxc) = &msg.media_mxc {
+                        to_fetch.push((
+                            mxc.clone(),
+                            msg.media_encrypted,
+                            false,
+                            msg.media_keys.clone(),
+                        ));
+                    }
+                } else if matches!(msg.kind, MessageKind::Image | MessageKind::Sticker)
                     && let Some(mxc) = &msg.media_mxc
                 {
                     to_fetch.push((
@@ -329,7 +347,7 @@ impl UiState {
         {
             let start = room.projected.len().saturating_sub(MAX_CARD_MESSAGES);
             for msg in &room.projected[start..] {
-                if msg.media_mxc.as_deref() == Some(mxc) {
+                if bubble_primary_media_mxc(msg) == Some(mxc) {
                     return true;
                 }
             }
@@ -377,7 +395,8 @@ impl UiState {
             exp_rid.hash(&mut h);
             let start = room.projected.len().saturating_sub(MAX_CARD_MESSAGES);
             for msg in &room.projected[start..] {
-                self.is_media_ready(msg.media_mxc.as_deref(), false).hash(&mut h);
+                self.is_media_ready(bubble_primary_media_mxc(msg), false)
+                    .hash(&mut h);
                 self.is_media_ready(msg.sender_avatar.as_deref(), true).hash(&mut h);
             }
         }
@@ -463,7 +482,8 @@ impl UiState {
                 let start = room.projected.len().saturating_sub(MAX_CARD_MESSAGES);
                 for msg in &room.projected[start..] {
                     msg.revision.hash(&mut h);
-                    self.is_media_ready(msg.media_mxc.as_deref(), false).hash(&mut h);
+                    self.is_media_ready(bubble_primary_media_mxc(msg), false)
+                        .hash(&mut h);
                     self.is_media_ready(msg.sender_avatar.as_deref(), true).hash(&mut h);
                     if self.audio.active_event_id.as_deref() == Some(msg.event_id.as_str()) {
                         true.hash(&mut h);
@@ -669,6 +689,17 @@ impl UiState {
 
 }
 
+fn bubble_primary_media_mxc(msg: &chat_state::TimelineMessage) -> Option<&str> {
+    if matches!(msg.kind, MessageKind::MediaAlbum) {
+        msg.bundle_items
+            .first()
+            .and_then(|b| b.mxc.as_deref())
+            .or(msg.media_mxc.as_deref())
+    } else {
+        msg.media_mxc.as_deref()
+    }
+}
+
 fn build_peek_preview(msg: &chat_state::TimelineMessage) -> (BubblePeekKind, String) {
     let cap = msg
         .media_caption
@@ -683,6 +714,16 @@ fn build_peek_preview(msg: &chat_state::TimelineMessage) -> (BubblePeekKind, Str
                 None => "Photo".to_owned(),
             },
         ),
+        MessageKind::MediaAlbum => {
+            let count = msg.bundle_items.len().max(2);
+            (
+                BubblePeekKind::Image,
+                match cap {
+                    Some(c) => format!("{count} photos · {c}"),
+                    None => format!("{count} photos"),
+                },
+            )
+        }
         MessageKind::Video => (
             BubblePeekKind::Video,
             match cap {
@@ -700,13 +741,30 @@ fn build_peek_preview(msg: &chat_state::TimelineMessage) -> (BubblePeekKind, Str
             };
             (BubblePeekKind::Audio { duration_label: dur }, label)
         }
-        MessageKind::File => (
-            BubblePeekKind::File,
-            msg.media_filename
+        MessageKind::File => {
+            let fname = msg
+                .media_filename
                 .clone()
                 .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "File".to_owned()),
-        ),
+                .unwrap_or_else(|| "File".to_owned());
+            (
+                BubblePeekKind::File,
+                match cap {
+                    Some(c) => format!("{fname} · {c}"),
+                    None => fname,
+                },
+            )
+        }
+        MessageKind::FileBundle => {
+            let count = msg.bundle_items.len().max(2);
+            (
+                BubblePeekKind::File,
+                match cap {
+                    Some(c) => format!("{count} files · {c}"),
+                    None => format!("{count} files"),
+                },
+            )
+        }
         MessageKind::Location => (BubblePeekKind::Location, "Shared location".to_owned()),
         MessageKind::Poll => (
             BubblePeekKind::Poll,

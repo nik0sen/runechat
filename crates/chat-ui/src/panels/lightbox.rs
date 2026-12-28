@@ -74,8 +74,15 @@ pub fn build_lightbox(
                     st.step_lightbox(1);
                 })
                 .child(ui_icon(&icons::CHEVRON_RIGHT, 14.0, pal.fg_mid)),
-        )
-        .child(
+        );
+    if let Some((cur, total)) = lb.album_counter {
+        leading = leading.child(
+            text(format!("{cur} / {total}"))
+                .font(TYPE_META)
+                .color(pal.fg_mid),
+        );
+    }
+    leading = leading.child(
             text(&lb.filename)
                 .font(TYPE_META)
                 .color(pal.fg)

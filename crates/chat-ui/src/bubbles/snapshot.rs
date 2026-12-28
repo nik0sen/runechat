@@ -230,9 +230,19 @@ impl UiState {
                 .and_then(|m| self.loaded_images.get(&UiState::media_cache_key(m, true)))
                 .filter(|im| im.error().is_none())
                 .cloned();
-            let media_image = if matches!(msg.kind, MessageKind::Image | MessageKind::Sticker) {
-                msg.media_mxc
-                    .as_deref()
+            let media_image = if matches!(
+                msg.kind,
+                MessageKind::Image | MessageKind::Sticker | MessageKind::MediaAlbum
+            ) {
+                let mxc_opt = if matches!(msg.kind, MessageKind::MediaAlbum) {
+                    msg.bundle_items
+                        .first()
+                        .and_then(|b| b.mxc.as_deref())
+                        .or(msg.media_mxc.as_deref())
+                } else {
+                    msg.media_mxc.as_deref()
+                };
+                mxc_opt
                     .and_then(|m| self.loaded_images.get(&UiState::media_cache_key(m, false)))
                     .filter(|im| im.error().is_none())
                     .cloned()
@@ -256,6 +266,7 @@ impl UiState {
                 time_label: msg.time_label.clone(),
                 body: msg.body.clone(),
                 kind: msg.kind.clone(),
+                bundle_count: msg.bundle_items.len(),
                 media_caption: msg.media_caption.clone(),
                 media_image,
                 media_mxc: msg.media_mxc.clone(),

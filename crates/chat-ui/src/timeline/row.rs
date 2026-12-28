@@ -333,6 +333,14 @@ pub(super) fn build_message_row_opts(
         );
     }
 
+    let max_col_w: f32 = if in_thread_panel {
+        260.0
+    } else if narrow_chat {
+        320.0
+    } else {
+        440.0
+    };
+
     // Main message body (with spoiler cover if needed)
     if msg.has_spoiler && !s.revealed_spoilers.contains(&msg.event_id) {
         let eid_sp = msg.event_id.clone();
@@ -354,7 +362,7 @@ pub(super) fn build_message_row_opts(
                 .child(text("· Click to reveal").font(TYPE_CAPTION).color(pal.fg_muted)),
         );
     } else {
-        content_col = content_col.child(build_message_body(s, room_id, msg, pal, kit));
+        content_col = content_col.child(build_message_body(s, room_id, msg, pal, kit, max_col_w));
     }
 
     // Link previews (unified 440pt card grammar, URL tooltip, OpenExternalUrl)
@@ -543,9 +551,11 @@ pub(super) fn build_message_row_opts(
     let is_block_card = matches!(
         msg.kind,
         MessageKind::Image
+            | MessageKind::MediaAlbum
             | MessageKind::Video
             | MessageKind::Audio
             | MessageKind::File
+            | MessageKind::FileBundle
             | MessageKind::Poll
             | MessageKind::Location
             | MessageKind::Sticker
@@ -575,6 +585,11 @@ pub(super) fn build_message_row_opts(
         .hover_group()
         .on_secondary_press(move |st: &mut UiState, press, tx: &mut Tx| {
             if is_real {
+                if st.context_anchor == Some([press.x, press.y])
+                    && matches!(st.active_modal, Some(ActiveModal::MessageMenu { .. }))
+                {
+                    return;
+                }
                 let selected_text = tx
                     .text_selection()
                     .map(|sel| sel.text().to_owned())
@@ -584,6 +599,7 @@ pub(super) fn build_message_row_opts(
                     room_id: rid_ctx.clone(),
                     event_id: eid_ctx.clone(),
                     selected_text,
+                    target_bundle_item: false,
                 });
             }
         })
@@ -759,6 +775,7 @@ fn build_hover_toolbar(
                     room_id: rid.clone(),
                     event_id: eid.clone(),
                     selected_text,
+                    target_bundle_item: false,
                 });
             })
             .help("More Actions"),

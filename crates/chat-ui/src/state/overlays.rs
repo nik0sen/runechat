@@ -477,10 +477,52 @@ impl UiState {
         caption: Option<String>,
         dims: Option<(u32, u32)>,
     ) {
+        self.open_lightbox_event(None, mxc, encrypted, keys, filename, caption, dims);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_lightbox_event(
+        &mut self,
+        event_id: Option<String>,
+        mxc: String,
+        encrypted: bool,
+        keys: Option<EncryptedFileKeys>,
+        filename: String,
+        caption: Option<String>,
+        dims: Option<(u32, u32)>,
+    ) {
+        let mut album_counter = None;
+        let mut resolved_event_id = event_id.clone();
+        let mut neighbors: Vec<(String, bool, Option<EncryptedFileKeys>)> = Vec::new();
+        if let Some(room) = self.chat.selected_room() {
+            let flat = collect_room_lightbox_photos(room);
+            let pos = event_id
+                .as_deref()
+                .and_then(|eid| flat.iter().position(|p| p.event_id == eid))
+                .or_else(|| flat.iter().position(|p| p.mxc == mxc));
+            if let Some(pos) = pos {
+                album_counter = flat[pos].album_counter;
+                if resolved_event_id.is_none() {
+                    resolved_event_id = Some(flat[pos].event_id.clone());
+                }
+                if flat.len() > 1 {
+                    let prev = &flat[(pos + flat.len() - 1) % flat.len()];
+                    let next = &flat[(pos + 1) % flat.len()];
+                    neighbors.push((prev.mxc.clone(), prev.encrypted, prev.keys.clone()));
+                    if next.mxc != prev.mxc {
+                        neighbors.push((next.mxc.clone(), next.encrypted, next.keys.clone()));
+                    }
+                }
+            }
+        }
         let cache_key = Self::media_cache_key(&mxc, false);
         self.ensure_media_requested(&mxc, encrypted, false, keys.clone());
+        for (nmxc, nenc, nkeys) in neighbors {
+            self.ensure_media_requested(&nmxc, nenc, false, nkeys);
+        }
         self.lightbox_zoom.reset();
         self.lightbox = Some(LightboxState {
+            event_id: resolved_event_id,
             mxc,
             cache_key,
             encrypted,
@@ -488,6 +530,7 @@ impl UiState {
             filename,
             caption,
             dims,
+            album_counter,
         });
     }
 
@@ -497,44 +540,41 @@ impl UiState {
         tx.focus("composer-input", false);
     }
 
-    /// Steps through photos in the active room gallery while the lightbox is open (`Left` / `Right`).
+    /// Steps through photos in the active room gallery (including all items inside grouped
+    /// `MediaAlbum` collages) while the lightbox is open (`Left` / `Right`).
     pub fn step_lightbox(&mut self, delta: isize) -> bool {
-        let Some(cur_mxc) = self.lightbox.as_ref().map(|lb| lb.mxc.clone()) else {
+        let Some((cur_eid, cur_mxc)) = self
+            .lightbox
+            .as_ref()
+            .map(|lb| (lb.event_id.clone(), lb.mxc.clone()))
+        else {
             return false;
         };
         let Some(room) = self.chat.selected_room() else {
             return false;
         };
-        let photos: Vec<_> = room
-            .projected
-            .iter()
-            .filter(|m| {
-                matches!(m.kind, chat_state::MessageKind::Image) && m.media_mxc.is_some()
-            })
-            .collect();
+        let photos = collect_room_lightbox_photos(room);
         if photos.len() < 2 {
             return false;
         }
-        let Some(idx) = photos
-            .iter()
-            .position(|m| m.media_mxc.as_deref() == Some(cur_mxc.as_str()))
+        let Some(idx) = cur_eid
+            .as_deref()
+            .and_then(|eid| photos.iter().position(|p| p.event_id == eid))
+            .or_else(|| photos.iter().position(|p| p.mxc == cur_mxc))
         else {
             return false;
         };
         let next_idx = (idx as isize + delta).rem_euclid(photos.len() as isize) as usize;
-        let m = photos[next_idx];
-        let Some(mxc) = m.media_mxc.clone() else {
-            return false;
-        };
-        let encrypted = m.media_encrypted;
-        let keys = m.media_keys.clone();
-        let filename = m
-            .media_filename
-            .clone()
-            .unwrap_or_else(|| "image.png".to_owned());
-        let caption = m.media_caption.clone();
-        let dims = m.media_dims;
-        self.open_lightbox(mxc, encrypted, keys, filename, caption, dims);
+        let next = photos[next_idx].clone();
+        self.open_lightbox_event(
+            Some(next.event_id),
+            next.mxc,
+            next.encrypted,
+            next.keys,
+            next.filename,
+            next.caption,
+            next.dims,
+        );
         true
     }
 
@@ -676,4 +716,63 @@ impl UiState {
         self.emit(UiAction::SaveRunechatPrefs { payload });
         self.chat.bump();
     }
+}
+
+#[derive(Clone)]
+struct LightboxPhotoEntry {
+    event_id: String,
+    mxc: String,
+    encrypted: bool,
+    keys: Option<EncryptedFileKeys>,
+    filename: String,
+    caption: Option<String>,
+    dims: Option<(u32, u32)>,
+    album_counter: Option<(usize, usize)>,
+}
+
+fn collect_room_lightbox_photos(room: &chat_state::RoomState) -> Vec<LightboxPhotoEntry> {
+    let mut photos = Vec::new();
+    for m in &room.projected {
+        match m.kind {
+            chat_state::MessageKind::Image => {
+                if let Some(mxc) = &m.media_mxc {
+                    photos.push(LightboxPhotoEntry {
+                        event_id: m.event_id.clone(),
+                        mxc: mxc.clone(),
+                        encrypted: m.media_encrypted,
+                        keys: m.media_keys.clone(),
+                        filename: m
+                            .media_filename
+                            .clone()
+                            .unwrap_or_else(|| "image.png".to_owned()),
+                        caption: m.media_caption.clone(),
+                        dims: m.media_dims,
+                        album_counter: None,
+                    });
+                }
+            }
+            chat_state::MessageKind::MediaAlbum => {
+                let total = m.bundle_items.len();
+                for (i, item) in m.bundle_items.iter().enumerate() {
+                    if let Some(mxc) = &item.mxc {
+                        photos.push(LightboxPhotoEntry {
+                            event_id: item.event_id.clone(),
+                            mxc: mxc.clone(),
+                            encrypted: item.encrypted,
+                            keys: item.keys.clone(),
+                            filename: item
+                                .filename
+                                .clone()
+                                .unwrap_or_else(|| format!("photo-{}.png", i + 1)),
+                            caption: item.caption.clone().or_else(|| m.media_caption.clone()),
+                            dims: item.dims,
+                            album_counter: (total > 1).then_some((i + 1, total)),
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    photos
 }

@@ -80,7 +80,7 @@ pub(super) fn build_room_media_tab(
             |st| st.media_filter = MediaFilter::Audio,
         ));
 
-    let filtered: Vec<&chat_state::TimelineMessage> = all_items
+    let filtered: Vec<chat_state::MediaGalleryItem> = all_items
         .into_iter()
         .filter(|m| match filter {
             MediaFilter::Photos => matches!(m.kind, MessageKind::Image),
@@ -153,7 +153,8 @@ pub(super) fn build_room_media_tab(
                 .on_press(move |st: &mut UiState, tx: &mut Tx| {
                     if let Some(m) = mxc_opt.clone() {
                         if is_img {
-                            st.open_lightbox(
+                            st.open_lightbox_event(
+                                Some(eid_click.clone()),
                                 m,
                                 enc,
                                 keys.clone(),

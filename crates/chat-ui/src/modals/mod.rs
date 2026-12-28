@@ -56,7 +56,15 @@ pub fn build_active_modal(
             room_id,
             event_id,
             selected_text,
-        } => build_message_menu(s, room_id, event_id, selected_text.as_deref(), pal),
+            target_bundle_item,
+        } => build_message_menu(
+            s,
+            room_id,
+            event_id,
+            selected_text.as_deref(),
+            *target_bundle_item,
+            pal,
+        ),
         ActiveModal::RoomMenu { room_id } => build_room_menu(s, room_id, pal),
         ActiveModal::ForwardMessage {
             from_room_id,
@@ -98,7 +106,7 @@ pub fn build_active_modal(
         let vw = if win_w > 0.0 { win_w } else { s.window_width };
         let vh = if win_h > 0.0 { win_h } else { 820.0 };
         let menu_w = 290.0;
-        let menu_h = 370.0;
+        let menu_h = 460.0;
         let left = ax.clamp(12.0, (vw - menu_w - 12.0).max(12.0));
         let top = if ay + menu_h > vh - 12.0 {
             (ay - menu_h).clamp(12.0, (vh - menu_h - 12.0).max(12.0))

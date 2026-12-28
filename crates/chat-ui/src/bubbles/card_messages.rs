@@ -522,7 +522,7 @@ fn build_compact_message_body(
 ) -> El {
     let rid_open = chat.room_id.clone();
     match msg.kind {
-        MessageKind::Image | MessageKind::Sticker => {
+        MessageKind::Image | MessageKind::Sticker | MessageKind::MediaAlbum => {
             let mut c = col().gap(4.0).max_w(content_max_w).min_w(0.0);
             if let Some(ref im) = msg.media_image
                 && let Some([iw, ih]) = im.size()
@@ -534,18 +534,42 @@ fn build_compact_message_body(
                     .min(1.0);
                 let dw = (iw as f32 * scale).max(60.0);
                 let dh = (ih as f32 * scale).max(48.0);
-                c = c.child(
-                    el().size(dw, dh)
-                        .radius(pal.radii.control)
-                        .clip_corners([pal.radii.control; 4])
-                        .fill(pal.bg_elevated)
-                        .cursor(Cursor::Pointer)
-                        .on_press(move |cs: &mut BubbleCardState| {
-                            jump_to_main_window(cs, rid_open.clone());
-                        })
-                        .pixels_fit(im.pixels(), SurfaceFit::Fit),
-                );
+                let mut frame = el()
+                    .size(dw, dh)
+                    .radius(pal.radii.control)
+                    .clip_corners([pal.radii.control; 4])
+                    .fill(pal.bg_elevated)
+                    .cursor(Cursor::Pointer)
+                    .on_press(move |cs: &mut BubbleCardState| {
+                        jump_to_main_window(cs, rid_open.clone());
+                    })
+                    .pixels_fit(im.pixels(), SurfaceFit::Fit);
+                if matches!(msg.kind, MessageKind::MediaAlbum) && msg.bundle_count > 1 {
+                    frame = frame.child(
+                        el().pin(None, None, Some(5.0), Some(5.0))
+                            .px(5.0)
+                            .py(2.0)
+                            .radius(pal.radii.micro)
+                            .fill(pal.tint(Color::BLACK, 0.72))
+                            .child(
+                                text(format!("+{}", msg.bundle_count - 1))
+                                    .font(TYPE_BADGE)
+                                    .color(Color::WHITE),
+                            ),
+                    );
+                }
+                c = c.child(frame);
             } else {
+                let fallback_lbl = if matches!(msg.kind, MessageKind::MediaAlbum)
+                    && msg.bundle_count > 1
+                {
+                    format!("{} photos", msg.bundle_count)
+                } else {
+                    msg.media_filename
+                        .as_deref()
+                        .unwrap_or("Photo")
+                        .to_owned()
+                };
                 c = c.child(compact_media_chip(
                     if matches!(msg.kind, MessageKind::Sticker) {
                         &icons::SPARKLES
@@ -553,7 +577,7 @@ fn build_compact_message_body(
                         &icons::IMAGE
                     },
                     pal.blue,
-                    msg.media_filename.as_deref().unwrap_or("Photo"),
+                    &fallback_lbl,
                     rid_open,
                     pal,
                     content_max_w,
@@ -659,14 +683,37 @@ fn build_compact_message_body(
             pal,
             content_max_w,
         ),
-        MessageKind::File => compact_media_chip(
-            &icons::FILE_TEXT,
-            pal.orange,
-            msg.media_filename.as_deref().unwrap_or("Attachment"),
-            rid_open,
-            pal,
-            content_max_w,
-        ),
+        MessageKind::File | MessageKind::FileBundle => {
+            let mut c = col().gap(4.0).max_w(content_max_w).min_w(0.0);
+            let label = if matches!(msg.kind, MessageKind::FileBundle) && msg.bundle_count > 1 {
+                format!("{} files", msg.bundle_count)
+            } else {
+                msg.media_filename
+                    .as_deref()
+                    .unwrap_or("Attachment")
+                    .to_owned()
+            };
+            c = c.child(compact_media_chip(
+                &icons::FILE_TEXT,
+                pal.orange,
+                &label,
+                rid_open,
+                pal,
+                content_max_w,
+            ));
+            if let Some(ref cap) = msg.media_caption
+                && !cap.trim().is_empty()
+            {
+                c = c.child(build_compact_rich_text(
+                    cap,
+                    ui_style(12.5, 450.0),
+                    pal,
+                    content_max_w,
+                    None,
+                ));
+            }
+            c
+        }
         MessageKind::Location => compact_media_chip(
             &icons::MAP_PIN,
             pal.red,

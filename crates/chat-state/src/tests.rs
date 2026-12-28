@@ -1839,3 +1839,146 @@ fn sync_notifications_suppress_clear_state_coalesce_catchup_and_clear_on_remote_
     });
     assert!(!st.rooms["!r:ex"].has_numeric_unread());
 }
+
+#[test]
+fn media_album_and_file_bundle_grouping_hoists_captions_and_respects_barriers() {
+    let mut st = ChatState::default();
+    st.client_state.user_id = "@me:ex".into();
+    st.selected_room_id = Some("!r:ex".into());
+
+    let make_img = |rowid: i64, eid: &str, sender: &str, ts: i64, mxc: &str, fname: &str, cap: Option<&str>| -> MatrixEvent {
+        let mut content = json!({
+            "msgtype": "m.image",
+            "url": mxc,
+            "filename": fname,
+            "body": cap.unwrap_or(fname),
+            "info": { "mimetype": "image/jpeg", "w": 1200, "h": 900, "size": 240_000 }
+        });
+        if cap.is_none() {
+            content.as_object_mut().unwrap().remove("filename");
+        }
+        serde_json::from_value(json!({
+            "rowid": rowid,
+            "timeline_rowid": rowid,
+            "room_id": "!r:ex",
+            "event_id": eid,
+            "sender": sender,
+            "type": "m.room.message",
+            "timestamp": ts,
+            "content": content
+        }))
+        .unwrap()
+    };
+
+    let make_file = |rowid: i64, eid: &str, sender: &str, ts: i64, mxc: &str, fname: &str, cap: Option<&str>| -> MatrixEvent {
+        let mut content = json!({
+            "msgtype": "m.file",
+            "url": mxc,
+            "filename": fname,
+            "body": cap.unwrap_or(fname),
+            "info": { "mimetype": "application/pdf", "size": 520_000 }
+        });
+        if cap.is_none() {
+            content.as_object_mut().unwrap().remove("filename");
+        }
+        serde_json::from_value(json!({
+            "rowid": rowid,
+            "timeline_rowid": rowid,
+            "room_id": "!r:ex",
+            "event_id": eid,
+            "sender": sender,
+            "type": "m.room.message",
+            "timestamp": ts,
+            "content": content
+        }))
+        .unwrap()
+    };
+
+    let base_ts = 1_735_000_000_000i64;
+    let events = vec![
+        // 1. WhatsApp-style receive: 3 consecutive photos with caption on item #0
+        make_img(1, "$wa1", "@alice:ex", base_ts, "mxc://ex/p1", "p1.jpg", Some("Trip photos")),
+        make_img(2, "$wa2", "@alice:ex", base_ts + 1_000, "mxc://ex/p2", "p2.jpg", None),
+        make_img(3, "$wa3", "@alice:ex", base_ts + 2_000, "mxc://ex/p3", "p3.jpg", None),
+        // 2. RuneChat-style send: 2 consecutive PDFs with caption on tail item, followed by an uncaptioned PDF
+        make_file(4, "$f1", "@me:ex", base_ts + 10_000, "mxc://ex/f1", "report-a.pdf", None),
+        make_file(5, "$f2", "@me:ex", base_ts + 11_000, "mxc://ex/f2", "report-b.pdf", Some("Please review both")),
+        // Subsequent uncaptioned PDF must NOT slide under the closed tail-captioned bundle!
+        make_file(6, "$f3", "@me:ex", base_ts + 12_000, "mxc://ex/f3", "extra.pdf", None),
+    ];
+    let timeline: Vec<TimelineTuple> = events
+        .iter()
+        .map(|e| TimelineTuple {
+            timeline_rowid: e.rowid,
+            event_rowid: e.rowid,
+        })
+        .collect();
+
+    let mut receipts = HashMap::new();
+    receipts.insert(
+        "$f2".into(),
+        vec![Receipt {
+            user_id: "@alice:ex".into(),
+            receipt_type: "m.read".into(),
+            thread_id: String::new(),
+            event_id: "$f2".into(),
+            timestamp: base_ts + 15_000,
+        }],
+    );
+
+    let mut rooms = HashMap::new();
+    rooms.insert(
+        "!r:ex".into(),
+        SyncRoom {
+            meta: Some(RoomMeta {
+                room_id: "!r:ex".into(),
+                name: Some("Alice".into()),
+                ..Default::default()
+            }),
+            timeline,
+            events,
+            receipts,
+            ..Default::default()
+        },
+    );
+    st.apply_sync_complete(SyncComplete { rooms, ..Default::default() });
+
+    let r = &st.rooms["!r:ex"];
+    assert_eq!(r.projected.len(), 3, "expected MediaAlbum(3) + FileBundle(2) + single File");
+
+    // 1. MediaAlbum anchored on $wa1 with hoisted caption
+    let alb = &r.projected[0];
+    assert_eq!(alb.kind, MessageKind::MediaAlbum);
+    assert_eq!(alb.event_id, "$wa1");
+    assert_eq!(alb.bundle_items.len(), 3);
+    assert_eq!(alb.media_caption.as_deref(), Some("Trip photos"));
+    assert!(alb.contains_event_id("$wa3"));
+    assert_eq!(r.projected_row_key_for_event("$wa3"), Some("$wa1"));
+
+    // 2. FileBundle anchored on $f1 with tail caption hoisted and secondary receipt resolved
+    let fb = &r.projected[1];
+    assert_eq!(fb.kind, MessageKind::FileBundle);
+    assert_eq!(fb.event_id, "$f1");
+    assert_eq!(fb.bundle_items.len(), 2);
+    assert_eq!(fb.media_caption.as_deref(), Some("Please review both"));
+    assert_eq!(r.projected_row_key_for_event("$f2"), Some("$f1"));
+    assert_eq!(r.max_other_read_projected_index("@me:ex"), Some(1));
+
+    // 3. Trailing uncaptioned PDF stays separate (did not slide under tail caption)
+    let f3 = &r.projected[2];
+    assert_eq!(f3.kind, MessageKind::File);
+    assert_eq!(f3.event_id, "$f3");
+    assert!(f3.bundle_items.is_empty());
+
+    // 4. Room Info -> Media expands bundles back into all 3 photos + 3 files
+    let gallery = r.media_gallery_items();
+    assert_eq!(gallery.len(), 6);
+    assert_eq!(
+        gallery.iter().filter(|g| g.kind == MessageKind::Image).count(),
+        3
+    );
+    assert_eq!(
+        gallery.iter().filter(|g| g.kind == MessageKind::File).count(),
+        3
+    );
+}

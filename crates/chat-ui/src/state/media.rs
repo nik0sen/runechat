@@ -253,6 +253,11 @@ impl UiState {
                     if let Some(mxc) = msg.media_mxc.as_deref() {
                         keep_keys.insert(Self::media_cache_key(mxc, false));
                     }
+                    for item in &msg.bundle_items {
+                        if let Some(mxc) = item.mxc.as_deref() {
+                            keep_keys.insert(Self::media_cache_key(mxc, false));
+                        }
+                    }
                     if let Some(tmxc) = msg.media_thumb_mxc.as_deref() {
                         keep_keys.insert(Self::media_cache_key(tmxc, false));
                     }
@@ -342,7 +347,18 @@ impl UiState {
                     to_fetch.push((av.clone(), false, true, None));
                 }
             }
-            if matches!(
+            if matches!(msg.kind, chat_state::MessageKind::MediaAlbum) {
+                for item in msg.bundle_items.iter().take(5) {
+                    if let Some(mxc) = &item.mxc {
+                        to_fetch.push((
+                            mxc.clone(),
+                            item.encrypted,
+                            false,
+                            item.keys.clone(),
+                        ));
+                    }
+                }
+            } else if matches!(
                 msg.kind,
                 chat_state::MessageKind::Image | chat_state::MessageKind::Sticker
             ) && let Some(mxc) = &msg.media_mxc
@@ -436,7 +452,18 @@ impl UiState {
                         to_fetch.push((av.clone(), false, true, None));
                     }
                 }
-                if matches!(
+                if matches!(msg.kind, chat_state::MessageKind::MediaAlbum) {
+                    for item in msg.bundle_items.iter().take(5) {
+                        if let Some(mxc) = &item.mxc {
+                            to_fetch.push((
+                                mxc.clone(),
+                                item.encrypted,
+                                false,
+                                item.keys.clone(),
+                            ));
+                        }
+                    }
+                } else if matches!(
                     msg.kind,
                     chat_state::MessageKind::Image | chat_state::MessageKind::Sticker
                 ) && let Some(mxc) = &msg.media_mxc
@@ -514,7 +541,18 @@ impl UiState {
                 if let Some(av) = &msg.sender_avatar {
                     to_fetch.push((av.clone(), false, true, None));
                 }
-                if matches!(
+                if matches!(msg.kind, chat_state::MessageKind::MediaAlbum) {
+                    for item in msg.bundle_items.iter().take(5) {
+                        if let Some(mxc) = &item.mxc {
+                            to_fetch.push((
+                                mxc.clone(),
+                                item.encrypted,
+                                false,
+                                item.keys.clone(),
+                            ));
+                        }
+                    }
+                } else if matches!(
                     msg.kind,
                     chat_state::MessageKind::Image | chat_state::MessageKind::Sticker
                 ) && let Some(mxc) = &msg.media_mxc

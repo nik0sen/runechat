@@ -23,7 +23,13 @@ use crate::theme::{
     Palette, TYPE_BADGE, TYPE_META,
 };
 
-pub(super) fn build_video_body(s: &UiState, msg: &TimelineMessage, pal: &Palette, kit: &Rc<Kit>) -> El {
+pub(super) fn build_video_body(
+    s: &UiState,
+    msg: &TimelineMessage,
+    pal: &Palette,
+    kit: &Rc<Kit>,
+    max_col_w: f32,
+) -> El {
     let fname = msg
         .media_filename
         .clone()
@@ -40,10 +46,13 @@ pub(super) fn build_video_body(s: &UiState, msg: &TimelineMessage, pal: &Palette
         && w > 0
         && h > 0
     {
-        let scale = (440.0 / w as f32).min(340.0 / h as f32).min(1.0);
-        ((w as f32 * scale).max(180.0), (h as f32 * scale).max(150.0))
+        let scale = (max_col_w / w as f32).min(340.0 / h as f32).min(1.0);
+        (
+            (w as f32 * scale).max(160.0).min(max_col_w),
+            (h as f32 * scale).max(140.0),
+        )
     } else {
-        (360.0, 210.0)
+        (max_col_w.min(360.0), (max_col_w.min(360.0) * 0.58).round())
     };
 
     let eid = msg.event_id.clone();

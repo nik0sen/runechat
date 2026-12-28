@@ -6,62 +6,86 @@ use super::media::build_markdown_block;
 use std::rc::Rc;
 
 use chat_state::{
-    TimelineMessage, format_bytes,
+    BundleItem, TimelineMessage, format_bytes,
 };
+use gomuks_client::EncryptedFileKeys;
 use rune::{
-    Color, DragItem, El, FileDialogOptions, Tx,
+    Color, DragItem, El, FileDialogOptions, Icon, Tx,
     col, el, row, spacer, text,
 };
 use rune_kit::Kit;
 
 use crate::icons::{self, ui_icon};
 use crate::state::{
-    UiAction, UiState,
+    ActiveModal, UiAction, UiState,
 };
 use crate::theme::{
     Palette, TYPE_BADGE, TYPE_BODY, TYPE_META, TYPE_SENDER, TYPE_TIME,
 };
 
-pub(super) fn build_file_body(s: &UiState, msg: &TimelineMessage, pal: &Palette, kit: &Rc<Kit>) -> El {
-    let fname = msg
-        .media_filename
-        .clone()
-        .unwrap_or_else(|| msg.body.clone());
-    let (short_type, type_color) = friendly_file_type(&fname, msg.media_mimetype.as_deref(), pal);
-    let meta = match msg.media_size {
+struct FileRowSpec<'a> {
+    room_id: &'a str,
+    event_id: &'a str,
+    filename: &'a str,
+    mimetype: Option<&'a str>,
+    size: Option<u64>,
+    mxc: Option<&'a str>,
+    encrypted: bool,
+    keys: Option<&'a EncryptedFileKeys>,
+    is_pending: bool,
+}
+
+fn build_file_row_inner(spec: FileRowSpec<'_>, pal: &Palette) -> El {
+    let (short_type, type_color) = friendly_file_type(spec.filename, spec.mimetype, pal);
+    let mut meta = match spec.size {
         Some(sz) => format!("{short_type} · {}", format_bytes(sz)),
         None => short_type.to_owned(),
     };
-    let mxc_open = msg.media_mxc.clone();
-    let mxc_save = msg.media_mxc.clone();
-    let enc = msg.media_encrypted;
-    let keys_open = msg.media_keys.clone();
-    let keys_save = msg.media_keys.clone();
-    let open_name = fname.clone();
-    let save_name = fname.clone();
+    if spec.is_pending {
+        meta.push_str(" · sending…");
+    }
 
-    let mxc_open_card = msg.media_mxc.clone();
-    let keys_open_card = msg.media_keys.clone();
-    let open_name_card = fname.clone();
-    let drag_cache_key = msg
-        .media_mxc
-        .as_deref()
-        .map(|m| UiState::media_cache_key(m, false));
+    let fname_open = spec.filename.to_owned();
+    let fname_save = spec.filename.to_owned();
+    let mxc_open = spec.mxc.map(str::to_owned);
+    let mxc_save = spec.mxc.map(str::to_owned);
+    let enc = spec.encrypted;
+    let keys_open = spec.keys.cloned();
+    let keys_save = spec.keys.cloned();
+    let drag_cache_key = spec.mxc.map(|m| UiState::media_cache_key(m, false));
+    let rid_ctx = spec.room_id.to_owned();
+    let eid_ctx = spec.event_id.to_owned();
+    let is_real = !spec.event_id.starts_with('~');
 
-    let card = row()
-        .px(12.0)
+    row()
+        .w_full()
+        .min_w(0.0)
+        .px(11.0)
         .py(9.0)
         .gap(10.0)
         .center_y()
-        .max_w(440.0)
-        .radius(pal.radii.card)
-        .fill(pal.bg_mid)
-        .border(1.0, pal.border_subtle)
+        .hover_group()
+        .hover_fill(pal.tint(pal.bg_elevated, 0.72))
         .drag_out(move |st: &UiState| {
             drag_cache_key
                 .as_deref()
                 .and_then(|k| st.media_disk_paths.get(k))
                 .map(|p| DragItem::new().file(p))
+        })
+        .on_secondary_press(move |st: &mut UiState, press, tx: &mut Tx| {
+            if is_real {
+                let selected_text = tx
+                    .text_selection()
+                    .map(|sel| sel.text().to_owned())
+                    .filter(|t| !t.trim().is_empty());
+                st.context_anchor = Some([press.x, press.y]);
+                st.active_modal = Some(ActiveModal::MessageMenu {
+                    room_id: rid_ctx.clone(),
+                    event_id: eid_ctx.clone(),
+                    selected_text,
+                    target_bundle_item: true,
+                });
+            }
         })
         .child(
             row()
@@ -70,21 +94,23 @@ pub(super) fn build_file_body(s: &UiState, msg: &TimelineMessage, pal: &Palette,
                 .gap(10.0)
                 .center_y()
                 .on_press(move |st: &mut UiState| {
-                    if let Some(m) = mxc_open_card.clone() {
+                    if let Some(m) = mxc_open.clone() {
                         st.emit(UiAction::OpenMediaExternally {
                             mxc: m,
                             encrypted: enc,
-                            keys: keys_open_card.clone(),
-                            filename: open_name_card.clone(),
+                            keys: keys_open.clone(),
+                            filename: fname_open.clone(),
                         });
                     }
                 })
                 .child(
-                    el().size(32.0, 32.0)
+                    el().size(34.0, 34.0)
+                        .min_w(34.0)
+                        .min_h(34.0)
                         .center()
                         .radius(pal.radii.control)
-                        .fill(pal.tint(type_color, 0.16))
-                        .child(ui_icon(&icons::FILE_TEXT, 16.0, type_color)),
+                        .fill(pal.tint(type_color, 0.13))
+                        .child(ui_icon(file_type_icon(short_type), 16.0, type_color)),
                 )
                 .child(
                     col()
@@ -92,11 +118,11 @@ pub(super) fn build_file_body(s: &UiState, msg: &TimelineMessage, pal: &Palette,
                         .min_w(0.0)
                         .gap(2.0)
                         .child(
-                            text(&fname)
+                            text(spec.filename)
                                 .font(TYPE_BODY)
                                 .color(pal.fg)
                                 .truncate_middle()
-                                .help_when_truncated(&fname)
+                                .help_when_truncated(spec.filename)
                                 .selectable(true)
                                 .selection_color(pal.selection_color()),
                         )
@@ -104,30 +130,14 @@ pub(super) fn build_file_body(s: &UiState, msg: &TimelineMessage, pal: &Palette,
                 ),
         )
         .child(
-            el().px(9.0)
-                .py(5.0)
-                .radius(pal.radii.control)
-                .fill(pal.bg_elevated)
-                .border(1.0, pal.border_subtle)
-                .hover_fill(pal.hover_elevated())
-                .on_press(move |st: &mut UiState| {
-                    if let Some(m) = mxc_open.clone() {
-                        st.emit(UiAction::OpenMediaExternally {
-                            mxc: m,
-                            encrypted: enc,
-                            keys: keys_open.clone(),
-                            filename: open_name.clone(),
-                        });
-                    }
-                })
-                .child(text("Open").font(TYPE_META).color(pal.fg)),
-        )
-        .child(
-            el().px(9.0)
-                .py(5.0)
+            el().size(28.0, 28.0)
+                .min_w(28.0)
+                .center()
                 .radius(pal.radii.control)
                 .fill(Color::TRANSPARENT)
                 .hover_fill(pal.bg_elevated)
+                .group_opacity(0.45, 1.0)
+                .help("Save file…")
                 .on_press(move |_: &mut UiState, tx: &mut Tx| {
                     let Some(mxc_val) = mxc_save.clone() else {
                         return;
@@ -136,7 +146,7 @@ pub(super) fn build_file_body(s: &UiState, msg: &TimelineMessage, pal: &Palette,
                     tx.save_file(
                         FileDialogOptions {
                             title: "Save file".into(),
-                            file_name: Some(save_name.clone()),
+                            file_name: Some(fname_save.clone()),
                             ..Default::default()
                         },
                         move |st: &mut UiState, res, _| {
@@ -151,10 +161,52 @@ pub(super) fn build_file_body(s: &UiState, msg: &TimelineMessage, pal: &Palette,
                         },
                     );
                 })
-                .child(text("Save").font(TYPE_META).color(pal.fg_mid)),
-        );
+                .child(ui_icon(&icons::DOWNLOAD, 14.5, pal.fg_muted)),
+        )
+}
 
-    let mut out = col().w_full().min_w(0.0).gap(5.0).child(card);
+fn file_card_shell(pal: &Palette, max_col_w: f32) -> El {
+    let mut shell = col()
+        .w_full()
+        .max_w(max_col_w)
+        .radius(pal.radii.card)
+        .clip_corners([pal.radii.card; 4])
+        .fill(pal.bg_mid)
+        .border(1.0, pal.border_subtle);
+    if pal.radii.card > 0.5 {
+        shell = shell.continuous_corners();
+    }
+    shell
+}
+
+pub(super) fn build_file_body(
+    s: &UiState,
+    room_id: &str,
+    msg: &TimelineMessage,
+    pal: &Palette,
+    kit: &Rc<Kit>,
+    max_col_w: f32,
+) -> El {
+    let fname = msg
+        .media_filename
+        .as_deref()
+        .unwrap_or(msg.body.as_str());
+    let card = file_card_shell(pal, max_col_w).child(build_file_row_inner(
+        FileRowSpec {
+            room_id,
+            event_id: &msg.event_id,
+            filename: fname,
+            mimetype: msg.media_mimetype.as_deref(),
+            size: msg.media_size,
+            mxc: msg.media_mxc.as_deref(),
+            encrypted: msg.media_encrypted,
+            keys: msg.media_keys.as_ref(),
+            is_pending: msg.is_pending,
+        },
+        pal,
+    ));
+
+    let mut out = col().w_full().min_w(0.0).gap(6.0).child(card);
     if let Some(cap_md) = &msg.media_caption_markdown {
         out = out.child(build_markdown_block(
             s,
@@ -165,6 +217,63 @@ pub(super) fn build_file_body(s: &UiState, msg: &TimelineMessage, pal: &Palette,
         ));
     }
     out
+}
+
+pub(super) fn build_file_bundle_body(
+    s: &UiState,
+    room_id: &str,
+    msg: &TimelineMessage,
+    pal: &Palette,
+    kit: &Rc<Kit>,
+    max_col_w: f32,
+) -> El {
+    if msg.bundle_items.is_empty() {
+        return build_file_body(s, room_id, msg, pal, kit, max_col_w);
+    }
+    let mut card = file_card_shell(pal, max_col_w);
+    for (idx, item) in msg.bundle_items.iter().enumerate() {
+        if idx > 0 {
+            card = card.child(
+                el().w_full()
+                    .h(1.0)
+                    .fill(pal.tint(pal.border_subtle, 0.7)),
+            );
+        }
+        let fname = bundle_item_filename(item, idx);
+        card = card.child(build_file_row_inner(
+            FileRowSpec {
+                room_id,
+                event_id: &item.event_id,
+                filename: &fname,
+                mimetype: item.mimetype.as_deref(),
+                size: item.size,
+                mxc: item.mxc.as_deref(),
+                encrypted: item.encrypted,
+                keys: item.keys.as_ref(),
+                is_pending: item.is_pending,
+            },
+            pal,
+        ));
+    }
+
+    let mut out = col().w_full().min_w(0.0).gap(6.0).child(card);
+    if let Some(cap_md) = &msg.media_caption_markdown {
+        out = out.child(build_markdown_block(
+            s,
+            &format!("{}-cap", msg.event_id),
+            cap_md,
+            pal,
+            kit,
+        ));
+    }
+    out
+}
+
+fn bundle_item_filename(item: &BundleItem, idx: usize) -> String {
+    item.filename
+        .clone()
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| format!("Attachment {}", idx + 1))
 }
 
 pub(super) fn build_location_body(msg: &TimelineMessage, pal: &Palette) -> El {
@@ -368,7 +477,20 @@ pub(super) fn build_poll_body(room_id: &str, msg: &TimelineMessage, pal: &Palett
     card
 }
 
-fn friendly_file_type(filename: &str, mime: Option<&str>, pal: &Palette) -> (&'static str, Color) {
+pub(crate) fn file_type_icon(short_type: &str) -> &'static Icon {
+    match short_type {
+        "VIDEO" => &icons::FILM,
+        "IMAGE" => &icons::IMAGE,
+        "AUDIO" => &icons::MIC,
+        _ => &icons::FILE_TEXT,
+    }
+}
+
+pub(crate) fn friendly_file_type(
+    filename: &str,
+    mime: Option<&str>,
+    pal: &Palette,
+) -> (&'static str, Color) {
     let ext = filename
         .rsplit('.')
         .next()

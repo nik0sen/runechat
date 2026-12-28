@@ -210,7 +210,7 @@ pub(super) fn build_file_body(
     if let Some(cap_md) = &msg.media_caption_markdown {
         out = out.child(build_markdown_block(
             s,
-            &format!("{}-cap", msg.event_id),
+            &format!("{}-cap", msg.row_key),
             cap_md,
             pal,
             kit,
@@ -260,7 +260,7 @@ pub(super) fn build_file_bundle_body(
     if let Some(cap_md) = &msg.media_caption_markdown {
         out = out.child(build_markdown_block(
             s,
-            &format!("{}-cap", msg.event_id),
+            &format!("{}-cap", msg.row_key),
             cap_md,
             pal,
             kit,

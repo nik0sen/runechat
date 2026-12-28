@@ -50,6 +50,7 @@ pub(crate) struct MessageRowMemoKey {
 
 /// Shared memo-invalidation key for a timeline message row (used by both the main
 /// chat timeline and the thread side panel so audio/video/media/copy/receipt updates stay in sync).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn message_row_memo_key(
     st: &UiState,
     msg: &TimelineMessage,
@@ -57,6 +58,8 @@ pub(crate) fn message_row_memo_key(
     compact: bool,
     narrow_chat: bool,
     is_highlighted: bool,
+    selection_mode: bool,
+    is_selected: bool,
 ) -> MessageRowMemoKey {
     let is_audio_msg = matches!(msg.kind, MessageKind::Audio);
     let is_audio_active =
@@ -84,7 +87,7 @@ pub(crate) fn message_row_memo_key(
     let copied_hash: u64 = st
         .copied_key
         .as_deref()
-        .filter(|k| k.starts_with(&msg.event_id))
+        .filter(|k| k.starts_with(&msg.row_key) || k.starts_with(&msg.event_id))
         .map(|k| {
             let mut h: u64 = 0xcbf29ce484222325;
             for b in k.bytes() {
@@ -191,7 +194,9 @@ pub(crate) fn message_row_memo_key(
         | (u32::from(is_highlighted) << 5)
         | (u32::from(spoiler_open) << 6)
         | (u32::from(compact) << 7)
-        | (u32::from(narrow_chat) << 8);
+        | (u32::from(narrow_chat) << 8)
+        | (u32::from(selection_mode) << 9)
+        | (u32::from(is_selected) << 10);
 
     MessageRowMemoKey {
         revision: msg.revision,
@@ -341,7 +346,7 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
                         };
                         r.projected.get(real_i)
                     })
-                    .map(|m| m.event_id.as_str().into())
+                    .map(|m| m.row_key.as_str().into())
                     .unwrap_or_else(|| format!("row-{i}").into())
             },
             {
@@ -360,8 +365,11 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
                     let Some(msg) = r.projected.get(real_i) else {
                         return el().h(1.0);
                     };
-                    let is_highlighted =
-                        highlight_id.as_deref() == Some(msg.event_id.as_str());
+                    let is_highlighted = highlight_id.as_deref() == Some(msg.row_key.as_str())
+                        || highlight_id.as_deref() == Some(msg.event_id.as_str());
+                    let selection_mode = st.is_selecting_room(&rid_render);
+                    let is_selected =
+                        selection_mode && st.is_row_selected(&rid_render, &msg.row_key);
                     let memo_ver = message_row_memo_key(
                         st,
                         msg,
@@ -369,8 +377,10 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
                         compact,
                         narrow_chat,
                         is_highlighted,
+                        selection_mode,
+                        is_selected,
                     );
-                    memo(&msg.event_id, memo_ver, || {
+                    memo(&msg.row_key, memo_ver, || {
                         build_message_row_opts(
                             st,
                             &rid_render,
@@ -380,6 +390,8 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
                             false,
                             narrow_chat,
                             is_highlighted,
+                            selection_mode,
+                            is_selected,
                         )
                     })
                 }
@@ -439,14 +451,15 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
         None
     };
 
+    let selecting_room = s.is_selecting_room(&room_id);
     let rid_tail_read = room_id.clone();
     let scroll_area = col()
         .key("chat-scroll")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .selection_group(true)
-        .freeze_while_selected(true)
+        .selection_group(!selecting_room)
+        .freeze_while_selected(!selecting_room)
         .scroll(ScrollSpec::stick_bottom())
         .scroll_margin(24.0)
         .scroll_fade(ScrollFade::strength(12.0))
@@ -540,7 +553,7 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
         );
     }
 
-    let composer = crate::composer::build_composer(s, room, pal);
+    let composer = crate::composer::build_composer(s, room, pal, kit);
 
     let sync_banner = build_sync_status_banner(s, pal);
 

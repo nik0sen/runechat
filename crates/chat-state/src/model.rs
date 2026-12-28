@@ -93,6 +93,7 @@ pub enum MessageKind {
 #[derive(Debug, Clone)]
 pub struct BundleItem {
     pub event_id: String,
+    pub row_key: String,
     pub rowid: i64,
     pub timeline_rowid: i64,
     pub timestamp: i64,
@@ -198,6 +199,9 @@ pub struct ReactionPill {
 #[derive(Debug, Clone)]
 pub struct TimelineMessage {
     pub event_id: String,
+    /// Stable UI identity key that survives local-echo (`~...`) -> confirmed (`$...`) upgrades
+    /// so virtualized rows never unmount/remount or reset the list prefix on send confirmation.
+    pub row_key: String,
     pub rowid: i64,
     pub timeline_rowid: i64,
     pub transaction_id: Option<String>,

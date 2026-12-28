@@ -306,7 +306,7 @@ impl RoomState {
                 .projected
                 .iter()
                 .zip(out.iter())
-                .any(|(old, new)| old.event_id != new.event_id);
+                .any(|(old, new)| old.row_key != new.row_key);
         if prefix_mutated {
             self.prefix_revision = self.prefix_revision.wrapping_add(1);
         }
@@ -765,8 +765,10 @@ impl RoomState {
         }
         let rev_hash = hasher.finish();
 
+        let row_key = self.stable_row_key_for(ev);
         TimelineMessage {
             event_id: ev.event_id.clone(),
+            row_key,
             rowid: ev.rowid,
             timeline_rowid: tid,
             transaction_id: ev.transaction_id.clone(),
@@ -843,6 +845,7 @@ fn is_bundle_eligible_msg(msg: &TimelineMessage) -> bool {
 fn to_bundle_item(msg: &TimelineMessage) -> BundleItem {
     BundleItem {
         event_id: msg.event_id.clone(),
+        row_key: msg.row_key.clone(),
         rowid: msg.rowid,
         timeline_rowid: msg.timeline_rowid,
         timestamp: msg.timestamp,

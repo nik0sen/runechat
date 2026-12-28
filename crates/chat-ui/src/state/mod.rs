@@ -7,11 +7,16 @@ mod media;
 mod overlays;
 mod persistence;
 mod room;
+mod selection;
 mod video;
 
 pub use actions::*;
 pub use media::sanitize_jpeg_empty_dht;
 pub use persistence::*;
+pub use selection::{
+    ForwardTargetRoom, SelectedMessagesStats, build_forward_summary_for_rows,
+    is_message_selectable,
+};
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -51,6 +56,15 @@ pub struct SidebarDerivedCache {
     pub invites: Rc<Vec<SidebarInviteRow>>,
     pub total_highlights: i64,
     pub total_notifications: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActiveUploadBatch {
+    pub id: u64,
+    pub room_id: String,
+    pub done: usize,
+    pub total: usize,
+    pub sending: bool,
 }
 
 pub struct UiState {
@@ -117,6 +131,8 @@ pub struct UiState {
     pub gif_previews: HashMap<String, Image>,
     pub pending_gif_previews: HashSet<String>,
     pub forward_filter_edit: TextEdit,
+    pub forward_selected_idx: usize,
+    pub msg_selection: Option<MessageSelection>,
     pub member_filter_edit: TextEdit,
     pub invite_user_edit: TextEdit,
     pub room_topic_edit: TextEdit,
@@ -165,6 +181,9 @@ pub struct UiState {
     pub timeline_prefix_ver: u64,
     pub last_typing_sent: Option<(String, Instant)>,
     pub copied_key: Option<String>,
+    /// In-flight attachment/video upload batches per room (drives subtle composer status bar).
+    pub active_uploads: Vec<ActiveUploadBatch>,
+    pub next_upload_batch_id: u64,
     toast: Option<String>,
     toast_set_at: Option<Instant>,
     pub window_width: f32,
@@ -243,6 +262,8 @@ impl UiState {
             gif_previews: HashMap::new(),
             pending_gif_previews: HashSet::new(),
             forward_filter_edit: TextEdit::default(),
+            forward_selected_idx: 0,
+            msg_selection: None,
             member_filter_edit: TextEdit::default(),
             invite_user_edit: TextEdit::default(),
             room_topic_edit: TextEdit::default(),
@@ -287,11 +308,72 @@ impl UiState {
             timeline_prefix_ver: 1,
             last_typing_sent: None,
             copied_key: None,
+            active_uploads: Vec::new(),
+            next_upload_batch_id: 1,
             toast: None,
             toast_set_at: None,
             window_width: 1280.0,
             bubbles: crate::bubbles::BubbleManager::default(),
             sidebar_cache: RefCell::new(None),
+        }
+    }
+
+    pub fn start_upload_batch(&mut self, room_id: String, total: usize) -> u64 {
+        let id = self.next_upload_batch_id;
+        self.next_upload_batch_id = self.next_upload_batch_id.wrapping_add(1).max(1);
+        self.active_uploads.push(ActiveUploadBatch {
+            id,
+            room_id,
+            done: 0,
+            total,
+            sending: false,
+        });
+        id
+    }
+
+    pub fn advance_upload_batch(&mut self, batch_id: u64) {
+        if let Some(b) = self.active_uploads.iter_mut().find(|b| b.id == batch_id) {
+            b.done = (b.done + 1).min(b.total);
+        }
+    }
+
+    pub fn mark_upload_batch_sending(&mut self, batch_id: u64) {
+        if let Some(b) = self.active_uploads.iter_mut().find(|b| b.id == batch_id) {
+            b.sending = true;
+        }
+    }
+
+    pub fn finish_upload_batch(&mut self, batch_id: u64) {
+        self.active_uploads.retain(|b| b.id != batch_id);
+    }
+
+    pub fn room_upload_label(&self, room_id: &str) -> Option<String> {
+        let mut total = 0usize;
+        let mut done = 0usize;
+        let mut all_sending = true;
+        for b in &self.active_uploads {
+            if b.room_id == room_id {
+                total += b.total;
+                done += b.done;
+                if !b.sending {
+                    all_sending = false;
+                }
+            }
+        }
+        if total == 0 {
+            return None;
+        }
+        if all_sending {
+            if total == 1 {
+                Some("Sending attachment…".to_owned())
+            } else {
+                Some(format!("Sending {total} attachments…"))
+            }
+        } else if total == 1 {
+            Some("Uploading attachment…".to_owned())
+        } else {
+            let current = (done + 1).min(total);
+            Some(format!("Uploading {current} of {total} attachments…"))
         }
     }
 

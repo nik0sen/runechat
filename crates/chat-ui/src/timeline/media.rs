@@ -255,7 +255,7 @@ pub(super) fn build_message_body(
                     .selectable(true)
                     .selection_color(pal.selection_color());
             }
-            build_markdown_block(s, &msg.event_id, &msg.markdown_body, pal, kit)
+            build_markdown_block(s, &msg.row_key, &msg.markdown_body, pal, kit)
         }
     }
 }
@@ -464,7 +464,7 @@ fn build_image_body(
     if let Some(cap_md) = &msg.media_caption_markdown {
         out = out.child(build_markdown_block(
             s,
-            &format!("{}-cap", msg.event_id),
+            &format!("{}-cap", msg.row_key),
             cap_md,
             pal,
             kit,
@@ -571,7 +571,7 @@ fn build_album_tile(
     {
         let drag_key = cache_key.clone();
         let mut frame = el()
-            .key(format!("alb-{}", item.event_id))
+            .key(format!("alb-{}", item.row_key))
             .size(w, h)
             .corners(corners)
             .clip_corners(corners)
@@ -621,7 +621,7 @@ fn build_album_tile(
     } else if is_failed {
         let mxc_lb = mxc_open.clone();
         let keys_lb = keys.clone();
-        el().key(format!("alb-fail-{}", item.event_id))
+        el().key(format!("alb-fail-{}", item.row_key))
             .size(w, h)
             .corners(corners)
             .clip_corners(corners)
@@ -651,7 +651,7 @@ fn build_album_tile(
                     .child(text("Retry").font(TYPE_BADGE).color(pal.fg_mid)),
             )
     } else {
-        el().key(format!("alb-load-{}", item.event_id))
+        el().key(format!("alb-load-{}", item.row_key))
             .size(w, h)
             .corners(corners)
             .clip_corners(corners)
@@ -882,7 +882,7 @@ fn build_media_album_body(
     if let Some(cap_md) = &msg.media_caption_markdown {
         out = out.child(build_markdown_block(
             s,
-            &format!("{}-cap", msg.event_id),
+            &format!("{}-cap", msg.row_key),
             cap_md,
             pal,
             kit,

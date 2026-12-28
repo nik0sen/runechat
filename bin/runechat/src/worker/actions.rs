@@ -257,7 +257,7 @@ pub(super) async fn handle_action(
             rooms::handle_room_action(action, client, handle).await;
         }
         UiAction::SendMessage { .. }
-        | UiAction::ForwardMessage { .. }
+        | UiAction::ForwardMessages { .. }
         | UiAction::SendPoll { .. }
         | UiAction::VotePoll { .. }
         | UiAction::TogglePinEvent { .. }

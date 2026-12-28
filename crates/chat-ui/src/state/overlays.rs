@@ -196,7 +196,9 @@ impl UiState {
             self.gif_picker.pending_debounce_query = None;
             self.clear_gif_previews();
         }
-        tx.focus("composer-input", false);
+        if self.msg_selection.is_none() {
+            tx.focus("composer-input", false);
+        }
     }
 
     pub fn schedule_gif_search_debounce(&mut self, query: String, tx: &mut Tx) {
@@ -327,7 +329,9 @@ impl UiState {
             thread_root: None,
         });
         tx.scroll_to_bottom("chat-scroll");
-        tx.focus("composer-input", false);
+        if self.msg_selection.is_none() {
+            tx.focus("composer-input", false);
+        }
     }
 
     pub fn open_forward_modal(
@@ -337,13 +341,13 @@ impl UiState {
         preview: String,
         tx: &mut Tx,
     ) {
-        self.forward_filter_edit.replace_text(String::new());
-        self.active_modal = Some(ActiveModal::ForwardMessage {
-            from_room_id,
-            event_id,
-            preview,
-        });
-        tx.focus("forward-filter-input", false);
+        let summary = super::ForwardSummary {
+            title: "Forward Message".to_owned(),
+            subtitle: None,
+            previews: vec![preview],
+            overflow: 0,
+        };
+        self.open_forward_events(from_room_id, vec![event_id], summary, tx);
     }
 
     pub fn open_create_poll(&mut self, room_id: String, tx: &mut Tx) {
@@ -431,7 +435,9 @@ impl UiState {
 
     pub fn close_quick_switcher(&mut self, tx: &mut Tx) {
         self.chat.switcher.open = false;
-        tx.focus("composer-input", false);
+        if self.msg_selection.is_none() {
+            tx.focus("composer-input", false);
+        }
     }
 
     pub fn confirm_quick_switcher(&mut self, tx: &mut Tx) {
@@ -537,7 +543,9 @@ impl UiState {
     pub fn close_lightbox(&mut self, tx: &mut Tx) {
         self.lightbox = None;
         self.lightbox_zoom.reset();
-        tx.focus("composer-input", false);
+        if self.msg_selection.is_none() {
+            tx.focus("composer-input", false);
+        }
     }
 
     /// Steps through photos in the active room gallery (including all items inside grouped

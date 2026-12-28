@@ -56,6 +56,7 @@ impl UiState {
         self.autocomplete_dismissed_text = None;
         self.last_typing_sent = None;
 
+        let has_attachments = !attachments.is_empty();
         self.emit(UiAction::SendMessage {
             room_id: room_id.clone(),
             text,
@@ -70,7 +71,9 @@ impl UiState {
             active: false,
         });
         tx.scroll_to_bottom("chat-scroll");
-        tx.grow_visible_tail("chat-rows");
+        if !has_attachments {
+            tx.grow_visible_tail("chat-rows");
+        }
     }
 
     fn extract_mentions(&self, room_id: &str, text: &str) -> Option<Mentions> {

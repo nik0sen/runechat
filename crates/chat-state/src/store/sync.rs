@@ -425,30 +425,61 @@ impl ChatState {
     }
 
     pub fn apply_local_echo(&mut self, ev: MatrixEvent) {
-        let room_id = ev.room_id.clone();
-        let own_uid = self.client_state.user_id.clone();
-        if let Some(room) = self.rooms.get_mut(&room_id) {
-            let next_tid = room
-                .timeline_order
-                .last()
-                .map(|(t, _)| t + 1)
-                .unwrap_or(1);
-            let rowid = ev.rowid;
-            room.upsert_event(ev);
-            if rowid != 0 {
-                room.insert_timeline_entry(next_tid, rowid);
-            }
-            room.rebuild_projection(&own_uid);
+        self.apply_local_echo_batch(vec![ev]);
+    }
+
+    /// Inserts one or more local-echo events atomically into their room timelines so
+    /// multi-attachment / photo-album / file-bundle batches render in their final layout
+    /// on the very first frame without intermediate 1-up -> 2-up -> N-up jumps.
+    pub fn apply_local_echo_batch(&mut self, events: Vec<MatrixEvent>) {
+        if events.is_empty() {
+            return;
         }
-        self.bump();
+        let own_uid = self.client_state.user_id.clone();
+        let mut touched_rooms: Vec<String> = Vec::new();
+        for ev in events {
+            let room_id = ev.room_id.clone();
+            if let Some(room) = self.rooms.get_mut(&room_id) {
+                let canonical_rowid = room.upsert_event(ev);
+                if canonical_rowid != 0 && !room.timeline_rowids.contains(&canonical_rowid) {
+                    let next_tid = room.next_local_echo_tid();
+                    room.insert_timeline_entry(next_tid, canonical_rowid);
+                }
+                if !touched_rooms.iter().any(|r| r == &room_id) {
+                    touched_rooms.push(room_id);
+                }
+            }
+        }
+        let mut refresh_thread = false;
+        for room_id in &touched_rooms {
+            if let Some(room) = self.rooms.get_mut(room_id) {
+                room.rebuild_projection(&own_uid);
+            }
+            if self.thread.open && self.thread.room_id == *room_id {
+                refresh_thread = true;
+            }
+        }
+        if refresh_thread {
+            self.refresh_open_thread_from_room();
+        }
+        if !touched_rooms.is_empty() {
+            self.bump();
+        }
     }
 
     pub fn apply_send_complete(&mut self, sc: SendComplete) {
         let room_id = sc.event.room_id.clone();
+        let sc_tid = sc.event.timeline_rowid;
         let own_uid = self.client_state.user_id.clone();
         if let Some(room) = self.rooms.get_mut(&room_id) {
-            room.upsert_event(sc.event);
+            let canonical_rowid = room.upsert_event(sc.event);
+            if canonical_rowid != 0 && sc_tid > 0 {
+                room.insert_timeline_entry(sc_tid, canonical_rowid);
+            }
             room.rebuild_projection(&own_uid);
+        }
+        if self.thread.open && self.thread.room_id == room_id {
+            self.refresh_open_thread_from_room();
         }
         self.bump();
     }

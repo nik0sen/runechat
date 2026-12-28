@@ -84,10 +84,11 @@ pub enum UiAction {
         mentions: Option<Mentions>,
         attachments: Vec<StagedAttachment>,
     },
-    ForwardMessage {
+    ForwardMessages {
         from_room_id: String,
-        event_id: String,
+        event_ids: Vec<String>,
         to_room_id: String,
+        to_room_name: String,
     },
     SendPoll {
         room_id: String,
@@ -447,6 +448,23 @@ pub struct MemberInspectState {
 }
 
 #[derive(Debug, Clone)]
+pub struct MessageSelection {
+    pub room_id: String,
+    pub row_keys: std::collections::HashSet<String>,
+    pub anchor_row_key: Option<String>,
+    /// True once at least one message has been checked so deselecting back to 0 exits cleanly.
+    pub had_any: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct ForwardSummary {
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub previews: Vec<String>,
+    pub overflow: usize,
+}
+
+#[derive(Debug, Clone)]
 pub enum ActiveModal {
     EmojiPicker {
         target: EmojiPickerTarget,
@@ -461,10 +479,15 @@ pub enum ActiveModal {
     RoomMenu {
         room_id: String,
     },
-    ForwardMessage {
+    ForwardMessages {
         from_room_id: String,
-        event_id: String,
-        preview: String,
+        event_ids: Vec<String>,
+        summary: ForwardSummary,
+    },
+    ConfirmBatchDelete {
+        room_id: String,
+        event_ids: Vec<String>,
+        row_count: usize,
     },
     EventSource {
         event_id: String,

@@ -1982,3 +1982,260 @@ fn media_album_and_file_bundle_grouping_hoists_captions_and_respects_barriers() 
         3
     );
 }
+
+#[test]
+fn multi_video_local_echoes_never_leapfrog_or_bump_prefix_when_global_timeline_rowid_jumps() {
+    let mut st = ChatState::default();
+    st.client_state.user_id = "@me:ex".into();
+    st.selected_room_id = Some("!r:ex".into());
+
+    let mut rooms = HashMap::new();
+    rooms.insert(
+        "!r:ex".into(),
+        SyncRoom {
+            meta: Some(RoomMeta {
+                room_id: "!r:ex".into(),
+                name: Some("Alice".into()),
+                ..Default::default()
+            }),
+            timeline: vec![TimelineTuple {
+                timeline_rowid: 1000,
+                event_rowid: 100,
+            }],
+            events: vec![serde_json::from_value(json!({
+                "rowid": 100,
+                "room_id": "!r:ex",
+                "event_id": "$prev",
+                "sender": "@alice:ex",
+                "type": "m.room.message",
+                "timestamp": 1_735_000_000_000i64,
+                "content": { "msgtype": "m.text", "body": "send the clips" }
+            }))
+            .unwrap()],
+            ..Default::default()
+        },
+    );
+    st.apply_sync_complete(SyncComplete { rooms, ..Default::default() });
+
+    let mk_video_echo = |rowid: i64, txn: &str, name: &str, ts: i64| -> MatrixEvent {
+        serde_json::from_value(json!({
+            "rowid": rowid,
+            "room_id": "!r:ex",
+            "event_id": format!("~hicli-{txn}"),
+            "transaction_id": txn,
+            "sender": "@me:ex",
+            "type": "m.room.message",
+            "timestamp": ts,
+            "send_error": "not sent",
+            "content": {
+                "msgtype": "m.video",
+                "body": name,
+                "url": format!("mxc://ex/{txn}"),
+                "info": { "mimetype": "video/mp4", "size": 500_000, "w": 1280, "h": 720 }
+            }
+        }))
+        .unwrap()
+    };
+
+    st.apply_local_echo_batch(vec![
+        mk_video_echo(501, "txn-v1", "clip1.mp4", 1_735_000_010_000),
+        mk_video_echo(502, "txn-v2", "clip2.mp4", 1_735_000_010_050),
+        mk_video_echo(503, "txn-v3", "clip3.mp4", 1_735_000_010_100),
+    ]);
+
+    let r = &st.rooms["!r:ex"];
+    assert_eq!(r.projected.len(), 4);
+    assert_eq!(r.oldest_timeline_rowid(), 1000);
+    let initial_prefix_rev = r.prefix_revision;
+    let expected_keys: Vec<String> = r.projected.iter().map(|m| m.row_key.clone()).collect();
+    assert_eq!(expected_keys, vec!["$prev", "txn:txn-v1", "txn:txn-v2", "txn:txn-v3"]);
+
+    // Confirm clip1, clip2, clip3 one-by-one with global SQLite timeline_rowids far above 1000.
+    for (idx, (rowid, txn, real_id, real_tid, name, ts)) in [
+        (501i64, "txn-v1", "$real-v1", 1050i64, "clip1.mp4", 1_735_000_010_000i64),
+        (502i64, "txn-v2", "$real-v2", 1055i64, "clip2.mp4", 1_735_000_010_050i64),
+        (503i64, "txn-v3", "$real-v3", 1060i64, "clip3.mp4", 1_735_000_010_100i64),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let confirmed: MatrixEvent = serde_json::from_value(json!({
+            "rowid": rowid,
+            "room_id": "!r:ex",
+            "event_id": real_id,
+            "transaction_id": txn,
+            "sender": "@me:ex",
+            "type": "m.room.message",
+            "timestamp": ts,
+            "content": {
+                "msgtype": "m.video",
+                "body": name,
+                "url": format!("mxc://ex/{txn}"),
+                "info": { "mimetype": "video/mp4", "size": 500_000, "w": 1280, "h": 720 }
+            }
+        }))
+        .unwrap();
+
+        st.apply_send_complete(SendComplete {
+            event: confirmed.clone(),
+            error: None,
+        });
+        let r = &st.rooms["!r:ex"];
+        assert_eq!(
+            r.projected.iter().map(|m| m.row_key.as_str()).collect::<Vec<_>>(),
+            vec!["$prev", "txn:txn-v1", "txn:txn-v2", "txn:txn-v3"],
+            "order must never change on SendComplete step {idx}"
+        );
+        assert_eq!(r.prefix_revision, initial_prefix_rev, "prefix must not reset on SendComplete");
+
+        // Now SyncComplete arrives with real server timeline_rowid (1050 / 1055 / 1060)
+        // AND with transaction_id stripped (testing event_id fallback stability!).
+        let mut sync_ev = confirmed;
+        sync_ev.transaction_id = None;
+        let mut sync_rooms = HashMap::new();
+        sync_rooms.insert(
+            "!r:ex".into(),
+            SyncRoom {
+                timeline: vec![TimelineTuple {
+                    timeline_rowid: real_tid,
+                    event_rowid: rowid,
+                }],
+                events: vec![sync_ev],
+                ..Default::default()
+            },
+        );
+        st.apply_sync_complete(SyncComplete {
+            rooms: sync_rooms,
+            ..Default::default()
+        });
+        let r = &st.rooms["!r:ex"];
+        assert_eq!(
+            r.projected.iter().map(|m| m.row_key.as_str()).collect::<Vec<_>>(),
+            vec!["$prev", "txn:txn-v1", "txn:txn-v2", "txn:txn-v3"],
+            "videos must NEVER leapfrog on SyncComplete step {idx}"
+        );
+        assert_eq!(
+            r.projected[idx + 1].event_id,
+            real_id,
+            "confirmed event_id must be reflected"
+        );
+        assert_eq!(
+            r.prefix_revision, initial_prefix_rev,
+            "prefix_revision must NOT bump when order and row_keys are unchanged"
+        );
+    }
+}
+
+#[test]
+fn multi_photo_album_batch_keeps_grouping_and_order_through_partial_confirmations_and_stale_echo_race() {
+    let mut st = ChatState::default();
+    st.client_state.user_id = "@me:ex".into();
+    st.selected_room_id = Some("!r:ex".into());
+
+    let mut rooms = HashMap::new();
+    rooms.insert(
+        "!r:ex".into(),
+        SyncRoom {
+            meta: Some(RoomMeta {
+                room_id: "!r:ex".into(),
+                name: Some("Bob".into()),
+                ..Default::default()
+            }),
+            timeline: vec![TimelineTuple {
+                timeline_rowid: 200,
+                event_rowid: 10,
+            }],
+            events: vec![serde_json::from_value(json!({
+                "rowid": 10,
+                "room_id": "!r:ex",
+                "event_id": "$old",
+                "sender": "@bob:ex",
+                "type": "m.room.message",
+                "timestamp": 1_735_000_000_000i64,
+                "content": { "msgtype": "m.text", "body": "hi" }
+            }))
+            .unwrap()],
+            ..Default::default()
+        },
+    );
+    st.apply_sync_complete(SyncComplete { rooms, ..Default::default() });
+
+    let mk_img = |rowid: i64, eid: &str, txn: &str, body: &str, fname: &str, pending: bool, ts: i64| -> MatrixEvent {
+        let mut val = json!({
+            "rowid": rowid,
+            "room_id": "!r:ex",
+            "event_id": eid,
+            "transaction_id": txn,
+            "sender": "@me:ex",
+            "type": "m.room.message",
+            "timestamp": ts,
+            "content": {
+                "msgtype": "m.image",
+                "body": body,
+                "filename": fname,
+                "url": format!("mxc://ex/{txn}"),
+                "info": { "mimetype": "image/jpeg", "w": 800, "h": 600 }
+            }
+        });
+        if pending {
+            val["send_error"] = json!("not sent");
+        }
+        serde_json::from_value(val).unwrap()
+    };
+
+    // Simulate Race: SendComplete for photo #1 arrives BEFORE apply_local_echo_batch!
+    st.apply_send_complete(SendComplete {
+        event: mk_img(601, "$p1", "tx1", "p1.jpg", "p1.jpg", false, 1_735_000_020_000),
+        error: None,
+    });
+
+    // Now apply_local_echo_batch arrives with stale echo for #1 plus pending echoes for #2 and #3 (caption on #3).
+    st.apply_local_echo_batch(vec![
+        mk_img(601, "~hicli-1", "tx1", "p1.jpg", "p1.jpg", true, 1_735_000_020_000),
+        mk_img(602, "~hicli-2", "tx2", "p2.jpg", "p2.jpg", true, 1_735_000_020_020),
+        mk_img(603, "~hicli-3", "tx3", "Weekend pics", "p3.jpg", true, 1_735_000_020_040),
+    ]);
+
+    let r = &st.rooms["!r:ex"];
+    assert_eq!(r.projected.len(), 2, "must render as [$old, MediaAlbum(3)] on frame 1");
+    let alb = &r.projected[1];
+    assert_eq!(alb.kind, MessageKind::MediaAlbum);
+    assert_eq!(alb.event_id, "$p1", "stale local echo must NEVER downgrade confirmed $p1");
+    assert_eq!(alb.row_key, "txn:tx1");
+    assert_eq!(alb.bundle_items.len(), 3);
+    assert!(!alb.bundle_items[0].is_pending);
+    assert!(alb.bundle_items[1].is_pending);
+    assert!(alb.bundle_items[2].is_pending);
+    assert_eq!(alb.media_caption.as_deref(), Some("Weekend pics"));
+    let prefix_rev = r.prefix_revision;
+
+    // Now SyncComplete confirms #1 with jumped timeline_rowid = 900 while #2 and #3 are still pending!
+    let mut sync_rooms = HashMap::new();
+    sync_rooms.insert(
+        "!r:ex".into(),
+        SyncRoom {
+            timeline: vec![TimelineTuple {
+                timeline_rowid: 900,
+                event_rowid: 601,
+            }],
+            events: vec![mk_img(601, "$p1", "tx1", "p1.jpg", "p1.jpg", false, 1_735_000_020_000)],
+            ..Default::default()
+        },
+    );
+    st.apply_sync_complete(SyncComplete {
+        rooms: sync_rooms,
+        ..Default::default()
+    });
+
+    let r = &st.rooms["!r:ex"];
+    assert_eq!(r.projected.len(), 2, "album must NOT split when #1 confirms before #2/#3");
+    let alb = &r.projected[1];
+    assert_eq!(alb.kind, MessageKind::MediaAlbum);
+    assert_eq!(alb.row_key, "txn:tx1");
+    assert_eq!(
+        alb.bundle_items.iter().map(|b| b.event_id.as_str()).collect::<Vec<_>>(),
+        vec!["$p1", "~hicli-2", "~hicli-3"]
+    );
+    assert_eq!(alb.media_caption.as_deref(), Some("Weekend pics"));
+    assert_eq!(r.prefix_revision, prefix_rev);
+}

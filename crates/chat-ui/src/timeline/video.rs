@@ -86,7 +86,7 @@ pub(super) fn build_video_body(
         if is_expanded {
             // While expanded in Cinema View, keep the GPU surface mounted strictly in the overlay.
             let card = col()
-                .key(format!("vid-exp-{}", msg.event_id))
+                .key(format!("vid-exp-{}", msg.row_key))
                 .size(vw, vh)
                 .center()
                 .gap(8.0)
@@ -121,7 +121,7 @@ pub(super) fn build_video_body(
                 format!("Video playback error: {err_msg}")
             };
             let card = col()
-                .key(format!("vid-err-{}", msg.event_id))
+                .key(format!("vid-err-{}", msg.row_key))
                 .size(vw, vh)
                 .center()
                 .gap(8.0)
@@ -215,7 +215,7 @@ pub(super) fn build_video_body(
             let controls_base_opacity = if is_playing { 0.0 } else { 1.0 };
 
             let video_surface = el()
-                .key(format!("vid-surf-{}", msg.event_id))
+                .key(format!("vid-surf-{}", msg.row_key))
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .video(&vp.player, SurfaceFit::Fit)
                 .drag_out(move |_st: &UiState| Some(DragItem::new().file(&drag_path)))
@@ -227,7 +227,7 @@ pub(super) fn build_video_body(
                 });
 
             let scrub_bar = el()
-                .key(format!("vid-scrub-{}", msg.event_id))
+                .key(format!("vid-scrub-{}", msg.row_key))
                 .grow(1.0)
                 .min_w(40.0)
                 .h(16.0)
@@ -463,7 +463,7 @@ pub(super) fn build_video_body(
         let fname_sv = fname.clone();
 
         let mut frame = el()
-            .key(format!("vid-idle-{}", msg.event_id))
+            .key(format!("vid-idle-{}", msg.row_key))
             .size(vw, vh)
             .radius(pal.radii.card)
             .clip_corners([pal.radii.card; 4])
@@ -661,7 +661,7 @@ pub(super) fn build_video_body(
     if let Some(cap_md) = &msg.media_caption_markdown {
         out = out.child(build_markdown_block(
             s,
-            &format!("{}-cap", msg.event_id),
+            &format!("{}-cap", msg.row_key),
             cap_md,
             pal,
             kit,

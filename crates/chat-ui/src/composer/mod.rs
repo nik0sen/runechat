@@ -7,6 +7,8 @@ pub use autocomplete::dismiss_autocomplete_if_open;
 
 use self::autocomplete::{WA_BOT_COMMANDS, build_autocomplete_popup, handle_autocomplete_key};
 
+use std::rc::Rc;
+
 use chat_state::{
     ComposerTarget, RoomState, format_bytes, format_duration_ms, strip_bridge_suffix,
 };
@@ -15,6 +17,7 @@ use rune::{
     ClipboardContent, Color, El, FileDialogOptions, Key, KeyEvent, LoopSpec,
     SurfaceFit, Transition, Tx, auto_grow, col, el, row, spacer, text, text_input,
 };
+use rune_kit::{Kit, Spinner};
 
 use crate::icons::{self, ui_icon};
 use crate::shaders::voice_record_wave_shader;
@@ -26,7 +29,7 @@ use crate::theme::{
 use crate::timeline::{file_type_icon, friendly_file_type};
 
 
-pub fn build_composer(s: &UiState, room: &RoomState, pal: &Palette) -> El {
+pub fn build_composer(s: &UiState, room: &RoomState, pal: &Palette, kit: &Rc<Kit>) -> El {
     let mut wrap = col()
         .key("composer-wrap")
         .w_full()
@@ -87,9 +90,168 @@ pub fn build_composer(s: &UiState, room: &RoomState, pal: &Palette) -> El {
         };
         wrap = wrap.child(
             row()
+                .key("composer-typing-bar")
                 .px(4.0)
                 .child(text(label).font(TYPE_CAPTION).color(pal.fg_muted)),
         );
+    }
+
+    // Quiet inline upload/send progress while attachments or videos are uploading
+    if let Some(upload_label) = s.room_upload_label(&room.meta.room_id) {
+        wrap = wrap.child(
+            row()
+                .key("composer-upload-bar")
+                .px(4.0)
+                .gap(6.0)
+                .center_y()
+                .child(Spinner::new().size(11.0).color(pal.accent).build(kit))
+                .child(text(upload_label).font(TYPE_CAPTION).color(pal.fg_mid)),
+        );
+    }
+
+    // Multi-message selection action bar (replaces composer in-place while preserving drafts!)
+    if s.is_selecting_room(&room.meta.room_id) {
+        let stats = s.selected_messages_stats(&room.meta.room_id);
+        let count_label = if stats.row_count == 0 {
+            "Select messages".to_owned()
+        } else {
+            format!("{} selected", stats.row_count)
+        };
+        let extra_items = (stats.event_count > stats.row_count)
+            .then(|| format!("· {} items", stats.event_count));
+        let can_forward = stats.event_count > 0;
+
+        let mut bar = row()
+            .key("composer-selection-bar")
+            .w_full()
+            .min_h(44.0)
+            .px(10.0)
+            .py(7.0)
+            .gap(8.0)
+            .center_y()
+            .radius(pal.radii.card)
+            .fill(pal.bg_mid)
+            .border(1.0, pal.border_strong)
+            .transition(Transition::scale(0.98).combined(Transition::opacity()))
+            .child(
+                el().key("selection-cancel-btn")
+                    .size(28.0, 28.0)
+                    .center()
+                    .radius(pal.radii.control)
+                    .fill(Color::TRANSPARENT)
+                    .hover_fill(pal.bg_elevated)
+                    .help("Cancel selection")
+                    .help_keys(["Esc"])
+                    .on_press(|st: &mut UiState, tx: &mut Tx| {
+                        st.exit_message_selection(Some(tx));
+                    })
+                    .child(ui_icon(&icons::X, 15.0, pal.fg_mid)),
+            )
+            .child(
+                row()
+                    .gap(6.0)
+                    .center_y()
+                    .child(
+                        text(count_label)
+                            .font(ui_style(13.0, 600.0))
+                            .color(pal.fg),
+                    )
+                    .children(extra_items.map(|extra| {
+                        text(extra).font(TYPE_CAPTION).color(pal.fg_muted)
+                    })),
+            )
+            .child(spacer());
+
+        if stats.has_copyable {
+            bar = bar.child(
+                row()
+                    .key("selection-copy-btn")
+                    .px(10.0)
+                    .py(6.0)
+                    .gap(6.0)
+                    .center_y()
+                    .radius(pal.radii.control)
+                    .fill(Color::TRANSPARENT)
+                    .hover_fill(pal.bg_elevated)
+                    .border(1.0, pal.border_subtle)
+                    .press_scale(0.96)
+                    .motion(motion::SNAP)
+                    .on_press(|st: &mut UiState, tx: &mut Tx| {
+                        st.copy_selected_messages(tx);
+                    })
+                    .child(ui_icon(&icons::COPY, 13.5, pal.fg_mid))
+                    .child(text("Copy").font(TYPE_META).color(pal.fg_mid)),
+            );
+        }
+
+        if stats.all_own && stats.event_count > 0 {
+            bar = bar.child(
+                row()
+                    .key("selection-delete-btn")
+                    .px(10.0)
+                    .py(6.0)
+                    .gap(6.0)
+                    .center_y()
+                    .radius(pal.radii.control)
+                    .fill(Color::TRANSPARENT)
+                    .hover_fill(pal.tint(pal.red, 0.16))
+                    .border(1.0, pal.tint(pal.red, 0.30))
+                    .press_scale(0.96)
+                    .motion(motion::SNAP)
+                    .on_press(|st: &mut UiState, tx: &mut Tx| {
+                        st.request_delete_selected_messages(tx);
+                    })
+                    .child(ui_icon(&icons::TRASH_2, 13.5, pal.red))
+                    .child(text("Delete").font(TYPE_META).color(pal.red)),
+            );
+        }
+
+        bar = bar.child(
+            row()
+                .key("selection-forward-btn")
+                .px(13.0)
+                .py(6.0)
+                .gap(6.0)
+                .center_y()
+                .radius(pal.radii.control)
+                .fill(if can_forward {
+                    pal.accent
+                } else {
+                    pal.bg_elevated
+                })
+                .hover_fill(if can_forward {
+                    pal.yellow
+                } else {
+                    pal.bg_elevated
+                })
+                .press_scale(if can_forward { 0.96 } else { 1.0 })
+                .motion(motion::SNAP)
+                .on_press(move |st: &mut UiState, tx: &mut Tx| {
+                    if can_forward {
+                        st.open_forward_for_selection(tx);
+                    }
+                })
+                .child(ui_icon(
+                    &icons::FORWARD,
+                    14.0,
+                    if can_forward {
+                        pal.on_accent()
+                    } else {
+                        pal.fg_muted
+                    },
+                ))
+                .child(
+                    text("Forward")
+                        .font(ui_style(12.5, 700.0))
+                        .color(if can_forward {
+                            pal.on_accent()
+                        } else {
+                            pal.fg_muted
+                        }),
+                ),
+        );
+
+        return wrap.child(bar);
     }
 
     // Reply or Edit target banner

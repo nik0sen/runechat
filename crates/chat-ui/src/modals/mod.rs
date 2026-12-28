@@ -10,8 +10,8 @@ mod organize;
 mod settings;
 
 use self::dialogs::{
-    build_confirm_leave, build_create_poll, build_edit_history, build_event_source,
-    build_forward_modal, build_new_chat,
+    build_confirm_batch_delete, build_confirm_leave, build_create_poll, build_edit_history,
+    build_event_source, build_forward_modal, build_new_chat,
 };
 use self::emoji::build_emoji_picker;
 use self::gif::build_gif_picker;
@@ -66,11 +66,16 @@ pub fn build_active_modal(
             pal,
         ),
         ActiveModal::RoomMenu { room_id } => build_room_menu(s, room_id, pal),
-        ActiveModal::ForwardMessage {
+        ActiveModal::ForwardMessages {
             from_room_id,
-            event_id,
-            preview,
-        } => build_forward_modal(s, from_room_id, event_id, preview, pal, kit),
+            event_ids,
+            summary,
+        } => build_forward_modal(s, from_room_id, event_ids, summary, pal, kit),
+        ActiveModal::ConfirmBatchDelete {
+            room_id,
+            event_ids,
+            row_count,
+        } => build_confirm_batch_delete(room_id, event_ids, *row_count, pal),
         ActiveModal::EventSource { event_id, json } => build_event_source(event_id, json, pal, kit),
         ActiveModal::EditHistory { room_id, event_id } => {
             build_edit_history(s, room_id, event_id, pal)

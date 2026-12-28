@@ -1625,3 +1625,156 @@ fn multi_attachment_album_file_bundle_lightbox_and_composer_tray() {
         Some("mxc://srv/img1")
     );
 }
+
+#[test]
+fn multi_message_selection_range_forward_and_escape_lifecycle() {
+    let mut st = UiState::new("https://matrix.example.org");
+    st.chat.set_connection(ConnectionStatus::Connected);
+    st.chat.set_client_state(ClientState {
+        is_logged_in: true,
+        is_verified: true,
+        user_id: "@me:srv".to_owned(),
+        ..Default::default()
+    });
+    let actions = std::sync::Arc::new(std::sync::Mutex::new(Vec::<UiAction>::new()));
+    let actions_sink = std::sync::Arc::clone(&actions);
+    st.action_sink = Some(std::sync::Arc::new(move |a| {
+        actions_sink.lock().unwrap().push(a);
+    }));
+
+    let mut sync = SyncComplete::default();
+    sync.rooms.insert(
+        "!src:srv".to_owned(),
+        SyncRoom {
+            meta: Some(RoomMeta {
+                room_id: "!src:srv".to_owned(),
+                name: Some("Project".to_owned()),
+                sorting_timestamp: 1_735_000_050_000,
+                ..Default::default()
+            }),
+            timeline: vec![
+                TimelineTuple { timeline_rowid: 1, event_rowid: 1 },
+                TimelineTuple { timeline_rowid: 2, event_rowid: 2 },
+                TimelineTuple { timeline_rowid: 3, event_rowid: 3 },
+                TimelineTuple { timeline_rowid: 4, event_rowid: 4 },
+            ],
+            events: vec![
+                serde_json::from_value(json!({
+                    "rowid": 1, "room_id": "!src:srv", "event_id": "$m1", "sender": "@bob:srv",
+                    "type": "m.room.message", "timestamp": 1_735_000_001_000i64,
+                    "content": { "msgtype": "m.text", "body": "First message" }
+                })).unwrap(),
+                serde_json::from_value(json!({
+                    "rowid": 2, "room_id": "!src:srv", "event_id": "$img1", "sender": "@me:srv",
+                    "type": "m.room.message", "timestamp": 1_735_000_002_000i64,
+                    "content": {
+                        "msgtype": "m.image", "body": "a.jpg", "filename": "a.jpg",
+                        "url": "mxc://srv/a", "info": { "mimetype": "image/jpeg", "w": 640, "h": 480 }
+                    }
+                })).unwrap(),
+                serde_json::from_value(json!({
+                    "rowid": 3, "room_id": "!src:srv", "event_id": "$img2", "sender": "@me:srv",
+                    "type": "m.room.message", "timestamp": 1_735_000_003_000i64,
+                    "content": {
+                        "msgtype": "m.image", "body": "Two photos", "filename": "b.jpg",
+                        "url": "mxc://srv/b", "info": { "mimetype": "image/jpeg", "w": 640, "h": 480 }
+                    }
+                })).unwrap(),
+                serde_json::from_value(json!({
+                    "rowid": 4, "room_id": "!src:srv", "event_id": "$m4", "sender": "@me:srv",
+                    "type": "m.room.message", "timestamp": 1_735_000_004_000i64,
+                    "content": { "msgtype": "m.text", "body": "Final note" }
+                })).unwrap(),
+            ],
+            ..Default::default()
+        },
+    );
+    sync.rooms.insert(
+        "!dst:srv".to_owned(),
+        SyncRoom {
+            meta: Some(RoomMeta {
+                room_id: "!dst:srv".to_owned(),
+                name: Some("Target Chat".to_owned()),
+                sorting_timestamp: 1_735_000_060_000,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    st.chat.apply_sync_complete(sync);
+    st.chat.selected_room_id = Some("!src:srv".to_owned());
+    st.chat.ensure_room_projected("!src:srv");
+    st.composer_edit.replace_text("unsent draft".to_owned());
+
+    let mut rt = Runtime::new(st, view, (1280.0, 800.0), Env::new(true, 1.0));
+    rt.frame(0.1);
+
+    // Enter selection mode anchored on $m1
+    rt.update(|s, tx| s.enter_message_selection("!src:srv".to_owned(), Some("$m1".to_owned()), tx));
+    rt.frame(0.2);
+
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("composer-selection-bar")));
+    assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("composer-frame") && !e.exiting));
+    // Delete button MUST be hidden because $m1 belongs to @bob:srv
+    assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("selection-delete-btn") && !e.exiting));
+
+    // Range-select through $m4: selects $m1 + MediaAlbum($img1,$img2) + $m4 = 3 rows, 4 events
+    rt.update(|s, tx| s.select_message_range("!src:srv", "$m4", tx));
+    rt.frame(0.3);
+    let stats = rt.state.selected_messages_stats("!src:srv");
+    assert_eq!(stats.row_count, 3);
+    assert_eq!(stats.event_count, 4);
+    assert!(!stats.all_own);
+
+    // Click Forward -> opens ForwardMessages modal with all 4 event IDs in chronological order
+    rt.click("selection-forward-btn");
+    rt.frame(0.4);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("forward-modal")));
+    match rt.state.active_modal.as_ref() {
+        Some(ActiveModal::ForwardMessages { event_ids, .. }) => {
+            assert_eq!(event_ids, &vec!["$m1", "$img1", "$img2", "$m4"]);
+        }
+        other => panic!("expected ForwardMessages modal, got {other:?}"),
+    }
+
+    // Escape closes Forward modal FIRST while preserving message selection
+    rt.update(|s, tx| {
+        let esc = KeyEvent {
+            key: Key::Escape,
+            mods: Mods::NONE,
+        };
+        assert!(crate::handle_key_capture(s, &esc, tx));
+    });
+    rt.frame(0.5);
+    assert!(rt.state.active_modal.is_none());
+    assert!(rt.state.is_selecting_room("!src:srv"));
+
+    // Re-open Forward modal and click Target Chat -> emits single ordered ForwardMessages & restores draft
+    rt.click("selection-forward-btn");
+    rt.frame(0.6);
+    rt.click("fwd-!dst:srv");
+    rt.frame(0.7);
+
+    assert!(rt.state.active_modal.is_none());
+    assert!(!rt.state.is_selecting_room("!src:srv"));
+    assert_eq!(rt.state.composer_edit.text, "unsent draft");
+
+    let recorded = actions.lock().unwrap();
+    let fwd = recorded.iter().find_map(|a| match a {
+        UiAction::ForwardMessages {
+            from_room_id,
+            event_ids,
+            to_room_id,
+            ..
+        } => Some((from_room_id.clone(), event_ids.clone(), to_room_id.clone())),
+        _ => None,
+    });
+    assert_eq!(
+        fwd,
+        Some((
+            "!src:srv".to_owned(),
+            vec!["$m1".into(), "$img1".into(), "$img2".into(), "$m4".into()],
+            "!dst:srv".to_owned()
+        ))
+    );
+}

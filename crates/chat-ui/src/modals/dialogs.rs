@@ -4,17 +4,17 @@
 use super::{action_pill, labeled_input, modal_shell, tab_chip};
 
 use rune::{
-    El, ScrollSpec, Tx, col, el, row, spacer, text, text_input,
+    Color, El, Key, KeyEvent, ScrollSpec, Tx, col, el, row, spacer, text, text_input,
 };
 use rune_kit::{Kit, ScrollBar};
 
 use crate::icons::{self, ui_icon};
 use crate::sidebar::build_avatar;
 use crate::state::{
-    ActiveModal, NewChatTab, UiAction, UiState,
+    ActiveModal, ForwardSummary, NewChatTab, UiAction, UiState,
 };
 use crate::theme::{
-    Palette, TYPE_BADGE, TYPE_BODY, TYPE_META, TYPE_ROOM, TYPE_SUB,
+    Palette, TYPE_BADGE, TYPE_BODY, TYPE_CAPTION, TYPE_META, TYPE_ROOM, TYPE_SUB,
     mono_style, ui_style,
 };
 
@@ -22,17 +22,39 @@ use crate::theme::{
 pub(super) fn build_forward_modal(
     s: &UiState,
     from_room_id: &str,
-    event_id: &str,
-    preview: &str,
+    event_ids: &[String],
+    summary: &ForwardSummary,
     pal: &Palette,
     kit: &Kit,
 ) -> El {
-    let q = s.forward_filter_edit.text.trim().to_ascii_lowercase();
-    let mut rooms = s.chat.visible_sidebar_rooms();
-    if !q.is_empty() {
-        rooms.retain(|r| r.name.to_ascii_lowercase().contains(&q));
+    let rooms = s.forward_target_rooms();
+    let active_idx = if rooms.is_empty() {
+        0
+    } else {
+        s.forward_selected_idx.min(rooms.len() - 1)
+    };
+
+    let mut preview_box = col()
+        .w_full()
+        .px(10.0)
+        .py(7.0)
+        .gap(3.0)
+        .radius(pal.radii.control)
+        .fill(pal.bg_mid)
+        .border(1.0, pal.border_subtle);
+    if let Some(ref sub) = summary.subtitle {
+        preview_box = preview_box.child(text(sub).font(TYPE_BADGE).color(pal.accent));
     }
-    rooms.truncate(20);
+    for line in &summary.previews {
+        preview_box = preview_box.child(text(line).font(TYPE_SUB).color(pal.fg_mid).truncate());
+    }
+    if summary.overflow > 0 {
+        preview_box = preview_box.child(
+            text(format!("+ {} more", summary.overflow))
+                .font(TYPE_CAPTION)
+                .color(pal.fg_muted),
+        );
+    }
 
     let mut list = col()
         .w_full()
@@ -40,51 +62,77 @@ pub(super) fn build_forward_modal(
         .gap(3.0)
         .scroll(ScrollSpec::default());
 
-    for r in rooms {
-        let from_rid = from_room_id.to_owned();
-        let eid = event_id.to_owned();
-        let to_rid = r.room_id.clone();
-        let to_name = r.name.clone();
+    if rooms.is_empty() {
         list = list.child(
             row()
-                .key(format!("fwd-{}", r.room_id))
                 .w_full()
-                .px(8.0)
-                .py(6.0)
-                .gap(8.0)
-                .center_y()
-                .radius(pal.radii.control)
-                .hover_fill(pal.bg_mid)
-                .on_press(move |st: &mut UiState, tx: &mut Tx| {
-                    st.close_active_modal(tx);
-                    st.emit(UiAction::ForwardMessage {
-                        from_room_id: from_rid.clone(),
-                        event_id: eid.clone(),
-                        to_room_id: to_rid.clone(),
-                    });
-                    st.set_toast_tx(format!("Forwarded to {to_name}"), tx);
-                })
-                .child(build_avatar(
-                    s,
-                    r.avatar_mxc.as_deref(),
-                    &r.name,
-                    &r.room_id,
-                    26.0,
-                    pal,
-                ))
-                .child(text(&r.name).font(TYPE_ROOM).color(pal.fg).truncate()),
+                .py(18.0)
+                .center()
+                .child(text("No matching chats").font(TYPE_SUB).color(pal.fg_muted)),
         );
     }
 
-    modal_shell("forward-modal", 440.0, "Forward Message", pal)
-        .child(
-            el().w_full()
-                .px(9.0)
-                .py(6.0)
-                .radius(pal.radii.control)
-                .fill(pal.bg_mid)
-                .child(text(preview).font(TYPE_SUB).color(pal.fg_muted).truncate()),
-        )
+    for (idx, r) in rooms.iter().enumerate() {
+        let from_rid = from_room_id.to_owned();
+        let eids = event_ids.to_vec();
+        let to_rid = r.room_id.clone();
+        let to_name = r.name.clone();
+        let is_active = idx == active_idx;
+        let mut item_row = row()
+            .key(format!("fwd-{}", r.room_id))
+            .w_full()
+            .px(8.0)
+            .py(6.0)
+            .gap(8.0)
+            .center_y()
+            .radius(pal.radii.control)
+            .fill(if is_active {
+                pal.tint(pal.accent, 0.14)
+            } else {
+                Color::TRANSPARENT
+            })
+            .hover_fill(if is_active {
+                pal.tint(pal.accent, 0.20)
+            } else {
+                pal.bg_mid
+            })
+            .on_press(move |st: &mut UiState, tx: &mut Tx| {
+                st.execute_forward_to_room(
+                    from_rid.clone(),
+                    eids.clone(),
+                    to_rid.clone(),
+                    to_name.clone(),
+                    tx,
+                );
+            })
+            .child(build_avatar(
+                s,
+                r.avatar_mxc.as_deref(),
+                &r.name,
+                &r.room_id,
+                26.0,
+                pal,
+            ))
+            .child(
+                text(&r.name)
+                    .font(TYPE_ROOM)
+                    .color(pal.fg)
+                    .truncate()
+                    .grow(1.0)
+                    .min_w(0.0),
+            )
+            .child(text(&r.subtitle).font(TYPE_CAPTION).color(pal.fg_muted));
+        if is_active {
+            item_row = item_row.border(1.0, pal.tint(pal.accent, 0.40));
+        }
+        list = list.child(item_row);
+    }
+
+    let from_rid_submit = from_room_id.to_owned();
+    let eids_submit = event_ids.to_vec();
+
+    modal_shell("forward-modal", 448.0, &summary.title, pal)
+        .child(preview_box)
         .child(
             el().w_full()
                 .px(10.0)
@@ -98,9 +146,43 @@ pub(super) fn build_forward_modal(
                         .single_line()
                         .w_full()
                         .color(pal.fg)
-                        .placeholder("Search target room…", pal.fg_muted)
+                        .placeholder("Search any chat… (↑/↓, Enter)", pal.fg_muted)
                         .caret(pal.accent, pal.tint(pal.accent, 0.25))
-                        .on_edit(|st: &mut UiState| &mut st.forward_filter_edit),
+                        .on_edit(|st: &mut UiState| &mut st.forward_filter_edit)
+                        .on_input_change(|st: &mut UiState, _: &mut Tx| {
+                            st.forward_selected_idx = 0;
+                        })
+                        .on_input_key(|st: &mut UiState, ev: &KeyEvent, _: &mut Tx| match ev.key {
+                            Key::Down => {
+                                let len = st.forward_target_rooms().len();
+                                if len > 0 {
+                                    st.forward_selected_idx = (st.forward_selected_idx + 1) % len;
+                                }
+                                true
+                            }
+                            Key::Up => {
+                                let len = st.forward_target_rooms().len();
+                                if len > 0 {
+                                    st.forward_selected_idx =
+                                        (st.forward_selected_idx + len - 1) % len;
+                                }
+                                true
+                            }
+                            _ => false,
+                        })
+                        .on_submit(move |st: &mut UiState, tx: &mut Tx| {
+                            let targets = st.forward_target_rooms();
+                            let idx = st.forward_selected_idx.min(targets.len().saturating_sub(1));
+                            if let Some(target) = targets.get(idx) {
+                                st.execute_forward_to_room(
+                                    from_rid_submit.clone(),
+                                    eids_submit.clone(),
+                                    target.room_id.clone(),
+                                    target.name.clone(),
+                                    tx,
+                                );
+                            }
+                        }),
                 ),
         )
         .child(list.scroll_bar(kit))
@@ -626,6 +708,56 @@ pub(super) fn build_confirm_leave(s: &UiState, room_id: &str, room_name: &str, p
                         })
                         .child(
                             text(btn)
+                                .font(ui_style(12.5, 700.0))
+                                .color(pal.on_accent()),
+                        ),
+                ),
+        )
+}
+
+pub(super) fn build_confirm_batch_delete(
+    room_id: &str,
+    event_ids: &[String],
+    row_count: usize,
+    pal: &Palette,
+) -> El {
+    let rid = room_id.to_owned();
+    let eids = event_ids.to_vec();
+    let total_items = event_ids.len();
+    let title = if total_items == 1 {
+        "Delete Message?".to_owned()
+    } else {
+        format!("Delete {total_items} Messages?")
+    };
+    let body = if row_count > 0 && total_items > row_count {
+        format!(
+            "Delete {row_count} selected entries ({total_items} items total)? This redacts them for everyone in the chat and cannot be undone."
+        )
+    } else {
+        format!(
+            "Delete {total_items} selected messages? This redacts them for everyone in the chat and cannot be undone."
+        )
+    };
+    modal_shell("confirm-batch-delete-modal", 380.0, &title, pal)
+        .child(text(body).font(TYPE_BODY).color(pal.fg_mid).wrap())
+        .child(
+            row()
+                .w_full()
+                .gap(8.0)
+                .child(spacer())
+                .child(action_pill("Cancel", pal.fg_mid, pal, |st| {
+                    st.active_modal = None;
+                }))
+                .child(
+                    el().px(14.0)
+                        .py(7.0)
+                        .radius(pal.radii.control)
+                        .fill(pal.red)
+                        .on_press(move |st: &mut UiState, tx: &mut Tx| {
+                            st.confirm_batch_delete(rid.clone(), eids.clone(), tx);
+                        })
+                        .child(
+                            text(format!("Delete ({total_items})"))
                                 .font(ui_style(12.5, 700.0))
                                 .color(pal.on_accent()),
                         ),

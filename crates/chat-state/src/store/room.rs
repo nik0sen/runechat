@@ -39,6 +39,10 @@ pub struct RoomState {
     pub events_by_rowid: HashMap<i64, MatrixEvent>,
     pub events_by_id: HashMap<String, i64>,
     pub txn_to_rowid: HashMap<String, i64>,
+    /// Stable UI row keys per `event_rowid`, preserved across local-echo -> confirmed transitions.
+    pub(crate) stable_row_keys: HashMap<i64, String>,
+    /// Monotonic sequence for pending local echoes so they sort strictly after server timeline_rowids.
+    pub(crate) next_local_echo_seq: i64,
     /// Chronologically sorted `(timeline_rowid, event_rowid)`.
     pub timeline_order: Vec<(i64, i64)>,
     /// O(1) membership index for `timeline_order` event_rowids.
@@ -109,8 +113,36 @@ impl RoomState {
             .filter(|s| s.starts_with("mxc://"))
     }
 
+    /// Synthetic `timeline_rowid` namespace for pending local echoes. Server-assigned
+    /// `timeline_rowid`s come from gomuks's global SQLite autoincrement across all rooms,
+    /// so placing local echoes strictly above this threshold guarantees they never
+    /// leapfrog or reorganize when earlier items in a batch confirm with higher global IDs.
+    pub const LOCAL_ECHO_TID_BASE: i64 = 1_i64 << 60;
+
+    pub fn next_local_echo_tid(&mut self) -> i64 {
+        self.next_local_echo_seq = self.next_local_echo_seq.saturating_add(1);
+        Self::LOCAL_ECHO_TID_BASE.saturating_add(self.next_local_echo_seq)
+    }
+
+    pub fn stable_row_key_for(&self, ev: &MatrixEvent) -> String {
+        if let Some(k) = self.stable_row_keys.get(&ev.rowid) {
+            return k.clone();
+        }
+        if let Some(txn) = ev.transaction_id.as_deref().filter(|s| !s.is_empty()) {
+            format!("txn:{txn}")
+        } else if !ev.event_id.is_empty() {
+            ev.event_id.clone()
+        } else {
+            format!("r:{}", ev.rowid)
+        }
+    }
+
     pub fn oldest_timeline_rowid(&self) -> i64 {
-        self.timeline_order.first().map(|(tid, _)| *tid).unwrap_or(0)
+        self.timeline_order
+            .iter()
+            .find(|&&(tid, _)| tid > 0 && tid < Self::LOCAL_ECHO_TID_BASE)
+            .map(|&(tid, _)| tid)
+            .unwrap_or(0)
     }
 
     pub fn has_numeric_unread(&self) -> bool {
@@ -368,7 +400,7 @@ impl RoomState {
         self.projected
             .iter()
             .find(|m| m.contains_event_id(event_id))
-            .map(|m| m.event_id.as_str())
+            .map(|m| m.row_key.as_str())
     }
 
     pub fn media_gallery_items(&self) -> Vec<MediaGalleryItem> {
@@ -477,7 +509,7 @@ impl RoomState {
         serde_json::to_string_pretty(ev).ok()
     }
 
-    pub fn upsert_event(&mut self, ev: MatrixEvent) {
+    pub fn upsert_event(&mut self, ev: MatrixEvent) -> i64 {
         let et = ev.effective_type();
         if et == "m.room.member"
             && let Some(sk) = ev.state_key.as_deref()
@@ -546,35 +578,102 @@ impl RoomState {
             self.bridge_bot_user_id = Some(bot);
         }
 
-        // Handle local-echo -> remote-echo dedup via transaction_id
-        if let Some(txn) = ev.transaction_id.as_deref().filter(|s| !s.is_empty()) {
-            if let Some(&old_rowid) = self.txn_to_rowid.get(txn)
-                && old_rowid != ev.rowid
-            {
-                if let Some(old_ev) = self.events_by_rowid.remove(&old_rowid) {
-                    self.events_by_id.remove(&old_ev.event_id);
-                }
-                for pair in &mut self.timeline_order {
-                    if pair.1 == old_rowid {
-                        pair.1 = ev.rowid;
+        let txn_opt = ev
+            .transaction_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let txn_old = txn_opt
+            .as_deref()
+            .and_then(|t| self.txn_to_rowid.get(t).copied());
+        let id_old = (!ev.event_id.is_empty())
+            .then(|| self.events_by_id.get(&ev.event_id).copied())
+            .flatten();
+
+        // Guard against a slower `send_message` RPC local-echo response racing AFTER
+        // `SendComplete` or `SyncComplete` already stored the confirmed server event.
+        let incoming_is_stale_local_echo =
+            (ev.event_id.starts_with('~') || ev.is_pending_send()) && ev.real_send_error().is_none();
+        if incoming_is_stale_local_echo {
+            for cand in [Some(ev.rowid), txn_old, id_old].into_iter().flatten() {
+                if cand != 0
+                    && let Some(existing) = self.events_by_rowid.get(&cand)
+                    && !existing.event_id.is_empty()
+                    && !existing.event_id.starts_with('~')
+                    && !existing.is_pending_send()
+                {
+                    if let Some(txn) = txn_opt {
+                        self.txn_to_rowid.insert(txn, cand);
                     }
-                }
-                if self.timeline_rowids.remove(&old_rowid) {
-                    self.timeline_rowids.insert(ev.rowid);
-                    self.prefix_revision = self.prefix_revision.wrapping_add(1);
+                    return cand;
                 }
             }
-            self.txn_to_rowid.insert(txn.to_owned(), ev.rowid);
         }
 
+        // Preserve a stable UI row key across local-echo -> remote-echo dedup (via txn_id OR event_id).
+        let mut inherited_key: Option<String> = txn_old
+            .and_then(|r| self.stable_row_keys.get(&r).cloned())
+            .or_else(|| id_old.and_then(|r| self.stable_row_keys.get(&r).cloned()))
+            .or_else(|| self.stable_row_keys.get(&ev.rowid).cloned());
+
+        let mut old_rowids: [Option<i64>; 2] = [None, None];
+        let mut old_len = 0usize;
+        for cand in [txn_old, id_old].into_iter().flatten() {
+            if cand != 0
+                && cand != ev.rowid
+                && !old_rowids[..old_len].contains(&Some(cand))
+            {
+                old_rowids[old_len] = Some(cand);
+                old_len += 1;
+            }
+        }
+
+        for old_rowid in old_rowids[..old_len].iter().flatten().copied() {
+            if let Some(old_ev) = self.events_by_rowid.remove(&old_rowid)
+                && !old_ev.event_id.is_empty()
+                && old_ev.event_id != ev.event_id
+            {
+                self.events_by_id.remove(&old_ev.event_id);
+            }
+            if let Some(k) = self.stable_row_keys.remove(&old_rowid)
+                && inherited_key.is_none()
+            {
+                inherited_key = Some(k);
+            }
+            for pair in &mut self.timeline_order {
+                if pair.1 == old_rowid {
+                    pair.1 = ev.rowid;
+                }
+            }
+            if self.timeline_rowids.remove(&old_rowid) && ev.rowid != 0 {
+                self.timeline_rowids.insert(ev.rowid);
+            }
+        }
+
+        // Clean up stale `~local` -> `$real` mapping when gomuks updates an event row in place.
+        if ev.rowid != 0
+            && let Some(prev_same) = self.events_by_rowid.get(&ev.rowid)
+            && !prev_same.event_id.is_empty()
+            && prev_same.event_id != ev.event_id
+        {
+            self.events_by_id.remove(&prev_same.event_id);
+        }
+
+        if let Some(txn) = txn_opt {
+            self.txn_to_rowid.insert(txn, ev.rowid);
+        }
         if !ev.event_id.is_empty() {
             self.events_by_id.insert(ev.event_id.clone(), ev.rowid);
         }
-        if ev.rowid != 0 {
-            self.events_by_rowid.insert(ev.rowid, ev);
+        let rowid = ev.rowid;
+        if rowid != 0 {
+            let key = inherited_key.unwrap_or_else(|| self.stable_row_key_for(&ev));
+            self.stable_row_keys.insert(rowid, key);
+            self.events_by_rowid.insert(rowid, ev);
         }
         self.projection_dirty = true;
         self.cached_preview_reaction = None;
+        rowid
     }
 
     pub fn upsert_receipts(&mut self, ev_id: String, recs: Vec<Receipt>) {
@@ -653,21 +752,24 @@ impl RoomState {
             return;
         }
         if self.timeline_rowids.insert(event_rowid) {
-            if self
-                .timeline_order
-                .last()
-                .is_some_and(|&(last_tid, _)| timeline_rowid < last_tid)
-            {
-                self.prefix_revision = self.prefix_revision.wrapping_add(1);
-            }
             self.timeline_order.push((timeline_rowid, event_rowid));
             self.projection_dirty = true;
-        } else if let Some(pos) = self.timeline_order.iter().position(|(_, eid)| *eid == event_rowid)
-            && self.timeline_order[pos].0 != timeline_rowid
-        {
-            self.timeline_order[pos].0 = timeline_rowid;
-            self.prefix_revision = self.prefix_revision.wrapping_add(1);
-            self.projection_dirty = true;
+        } else {
+            let incoming_is_synthetic = timeline_rowid >= Self::LOCAL_ECHO_TID_BASE;
+            let mut changed = false;
+            for pair in &mut self.timeline_order {
+                if pair.1 == event_rowid && pair.0 != timeline_rowid {
+                    // Never downgrade a confirmed server timeline_rowid to a synthetic local-echo ID.
+                    if incoming_is_synthetic && pair.0 < Self::LOCAL_ECHO_TID_BASE {
+                        continue;
+                    }
+                    pair.0 = timeline_rowid;
+                    changed = true;
+                }
+            }
+            if changed {
+                self.projection_dirty = true;
+            }
         }
     }
 

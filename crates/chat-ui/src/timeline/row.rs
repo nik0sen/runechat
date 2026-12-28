@@ -9,7 +9,7 @@ use chat_state::{
     MessageKind, TimelineMessage, strip_bridge_suffix,
 };
 use rune::{
-    BackdropBlur, Color, El, Icon, Shadow, SurfaceFit, Tx,
+    BackdropBlur, Color, El, Icon, Mods, Shadow, SurfaceFit, Tx,
     col, el, row, text,
 };
 use rune_kit::Kit;
@@ -17,7 +17,8 @@ use rune_kit::Kit;
 use crate::icons::{self, ui_icon};
 use crate::sidebar::build_avatar;
 use crate::state::{
-    ActiveModal, EmojiPickerTarget, UiAction, UiState,
+    ActiveModal, EmojiPickerTarget, UiAction, UiState, build_forward_summary_for_rows,
+    is_message_selectable,
 };
 use crate::theme::{
     Palette, TYPE_BADGE, TYPE_CAPTION, TYPE_META, TYPE_SENDER, TYPE_SUB, TYPE_TIME, ui_style,
@@ -34,7 +35,18 @@ pub fn build_message_row(
     kit: &Rc<Kit>,
     in_thread_panel: bool,
 ) -> El {
-    build_message_row_opts(s, room_id, msg, pal, kit, in_thread_panel, false, false)
+    build_message_row_opts(
+        s,
+        room_id,
+        msg,
+        pal,
+        kit,
+        in_thread_panel,
+        false,
+        false,
+        false,
+        false,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -47,13 +59,15 @@ pub(super) fn build_message_row_opts(
     in_thread_panel: bool,
     narrow_chat: bool,
     is_highlighted: bool,
+    selection_mode: bool,
+    is_selected: bool,
 ) -> El {
     let compact = s.chat.compact_mode;
     let mut wrapper = col()
         .key(if in_thread_panel {
-            format!("th-{}", msg.event_id)
+            format!("th-{}", msg.row_key)
         } else {
-            msg.event_id.clone()
+            msg.row_key.clone()
         })
         .w_full()
         .arrives_whole();
@@ -548,6 +562,8 @@ pub(super) fn build_message_row_opts(
     let rid_ctx = room_id.to_owned();
     let eid_ctx = msg.event_id.clone();
     let is_real = !matches!(msg.kind, MessageKind::Redacted) && !msg.event_id.starts_with('~');
+    let in_selection = selection_mode && !in_thread_panel;
+    let selectable = in_selection && is_message_selectable(msg);
     let is_block_card = matches!(
         msg.kind,
         MessageKind::Image
@@ -560,6 +576,58 @@ pub(super) fn build_message_row_opts(
             | MessageKind::Location
             | MessageKind::Sticker
     ) || !msg.link_previews.is_empty();
+
+    let selection_gutter: Option<El> = if in_selection {
+        let top_pad = if msg.grouped_with_prev {
+            2.0
+        } else {
+            ((av_size - 18.0) * 0.5 + 2.0).max(2.0)
+        };
+        if selectable {
+            let circle = if is_selected {
+                el().size(18.0, 18.0)
+                    .radius(9.0)
+                    .center()
+                    .fill(pal.accent)
+                    .child(ui_icon(&icons::CHECK, 11.5, pal.on_accent()))
+            } else {
+                el().size(18.0, 18.0)
+                    .radius(9.0)
+                    .fill(Color::TRANSPARENT)
+                    .border(1.5, pal.border_strong)
+                    .group_opacity(0.55, 1.0)
+            };
+            Some(
+                col()
+                    .w(24.0)
+                    .min_w(24.0)
+                    .pt(top_pad)
+                    .items_center()
+                    .child(circle),
+            )
+        } else {
+            Some(el().w(24.0).min_w(24.0))
+        }
+    } else {
+        None
+    };
+
+    let row_fill = if in_selection && is_selected {
+        pal.tint(pal.accent, 0.12)
+    } else if is_highlighted {
+        pal.tint(pal.accent, 0.16)
+    } else {
+        Color::TRANSPARENT
+    };
+    let row_hover_fill = if in_selection && is_selected {
+        pal.tint(pal.accent, 0.17)
+    } else if in_selection && !selectable {
+        Color::TRANSPARENT
+    } else if in_selection {
+        pal.tint(pal.bg_mid, 0.65)
+    } else {
+        pal.tint(pal.bg_mid, 0.55)
+    };
 
     let mut msg_row = row()
         .w_full()
@@ -576,14 +644,16 @@ pub(super) fn build_message_row_opts(
         .pb(if compact { 1.5 } else { 2.0 })
         .gap(if in_thread_panel { 8.0 } else { 10.0 })
         .radius(pal.radii.card)
-        .fill(if is_highlighted {
-            pal.tint(pal.accent, 0.16)
-        } else {
-            Color::TRANSPARENT
-        })
-        .hover_fill(pal.tint(pal.bg_mid, 0.55))
-        .hover_group()
-        .on_secondary_press(move |st: &mut UiState, press, tx: &mut Tx| {
+        .fill(row_fill)
+        .hover_fill(row_hover_fill)
+        .hover_group();
+
+    if in_selection && is_selected {
+        msg_row = msg_row.border_sides([0.0, 0.0, 0.0, 2.0], pal.tint(pal.accent, 0.72));
+    }
+
+    if !in_selection {
+        msg_row = msg_row.on_secondary_press(move |st: &mut UiState, press, tx: &mut Tx| {
             if is_real {
                 if st.context_anchor == Some([press.x, press.y])
                     && matches!(st.active_modal, Some(ActiveModal::MessageMenu { .. }))
@@ -602,13 +672,17 @@ pub(super) fn build_message_row_opts(
                     target_bundle_item: false,
                 });
             }
-        })
+        });
+    }
+
+    msg_row = msg_row
+        .children(selection_gutter)
         .child(left_col)
         .child(content_col)
         .children(own_receipt_badge);
 
     // Compact frosted hover action toolbar pinned cleanly above the message text
-    if is_real {
+    if is_real && !in_selection {
         msg_row = msg_row.child(build_hover_toolbar(
             room_id,
             msg,
@@ -617,6 +691,31 @@ pub(super) fn build_message_row_opts(
             in_thread_panel,
             narrow_chat,
         ));
+    }
+
+    // Full-row transparent hit capture in selection mode so clicking anywhere (text, photos,
+    // files, links, videos) toggles selection cleanly and Shift+Click selects ranges.
+    if selectable {
+        let rid_tog = room_id.to_owned();
+        let rk_tog = msg.row_key.clone();
+        let rid_rng = room_id.to_owned();
+        let rk_rng = msg.row_key.clone();
+        msg_row = msg_row.child(
+            el().key(format!("sel-hit-{}", msg.row_key))
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .on_press(move |st: &mut UiState, tx: &mut Tx| {
+                    st.toggle_message_selected(&rid_tog, &rk_tog, tx);
+                })
+                .on_press_with(
+                    Mods {
+                        shift: true,
+                        ..Mods::NONE
+                    },
+                    move |st: &mut UiState, tx: &mut Tx| {
+                        st.select_message_range(&rid_rng, &rk_rng, tx);
+                    },
+                ),
+        );
     }
 
     wrapper.child(msg_row)
@@ -704,7 +803,7 @@ fn build_hover_toolbar(
         );
     }
 
-    // Reply (only in main timeline; thread panel replies go directly into the thread composer)
+    // Reply & Forward (main timeline)
     if !in_thread_panel {
         let eid = msg.event_id.clone();
         let sender = clean_sender_name.to_owned();
@@ -721,6 +820,56 @@ fn build_hover_toolbar(
             })
             .help("Reply"),
         );
+
+        if is_message_selectable(msg) {
+            let rid_fwd = room_id.to_owned();
+            let is_bundle = matches!(msg.kind, MessageKind::MediaAlbum | MessageKind::FileBundle)
+                && msg.bundle_items.len() > 1;
+            let bundle_ids: Vec<String> = if is_bundle {
+                msg.bundle_items
+                    .iter()
+                    .filter(|b| !b.event_id.is_empty() && !b.event_id.starts_with('~'))
+                    .map(|b| b.event_id.clone())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if is_bundle && bundle_ids.len() > 1 {
+                let summary_fwd = build_forward_summary_for_rows(&[msg]);
+                let tip = format!("Forward All ({})", bundle_ids.len());
+                bar = bar.child(
+                    toolbar_icon_btn(&icons::FORWARD, pal.fg_mid, pal, move |st, tx| {
+                        st.open_forward_events(
+                            rid_fwd.clone(),
+                            bundle_ids.clone(),
+                            summary_fwd.clone(),
+                            tx,
+                        );
+                    })
+                    .help(tip),
+                );
+            } else {
+                let eid_fwd = msg.event_id.clone();
+                let preview_fwd: String = msg
+                    .media_caption
+                    .as_deref()
+                    .unwrap_or(&msg.body)
+                    .chars()
+                    .take(72)
+                    .collect();
+                bar = bar.child(
+                    toolbar_icon_btn(&icons::FORWARD, pal.fg_mid, pal, move |st, tx| {
+                        st.open_forward_modal(
+                            rid_fwd.clone(),
+                            eid_fwd.clone(),
+                            preview_fwd.clone(),
+                            tx,
+                        );
+                    })
+                    .help("Forward"),
+                );
+            }
+        }
     }
 
     // Thread

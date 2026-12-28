@@ -195,6 +195,7 @@ impl UiState {
 
         self.chat.selected_room_id = Some(room_id.to_owned());
         self.chat.composer_target = ComposerTarget::Normal;
+        self.msg_selection = None;
         self.autocomplete_idx = 0;
         self.autocomplete_dismissed_text = None;
         self.scrolled_up = false;

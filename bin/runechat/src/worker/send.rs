@@ -6,8 +6,7 @@ use std::sync::Arc;
 use chat_state::StagedAttachment;
 use chat_ui::{UiAction, UiState};
 use gomuks_client::{
-    GomuksClient, InReplyTo, Mentions, RelatesTo,
-    SendMessageParams,
+    GomuksClient, InReplyTo, MatrixEvent, Mentions, RelatesTo, SendMessageParams,
 };
 use rune::AppHandle;
 use serde_json::{Value, json};
@@ -45,87 +44,21 @@ pub(super) async fn handle_send_action(
             )
             .await;
         }
-        UiAction::ForwardMessage {
+        UiAction::ForwardMessages {
             from_room_id,
-            event_id,
+            event_ids,
             to_room_id,
+            to_room_name,
         } => {
-            let Ok(orig) = client.get_event(&from_room_id, &event_id).await else {
-                handle.update(|st, tx| st.set_toast_tx("Could not load message to forward", tx));
-                return;
-            };
-            let is_enc_target = is_room_encrypted(&handle, &to_room_id).await;
-            if let Some((mxc, enc)) = orig.media_mxc() {
-                let keys = orig.media_file_keys();
-                let fname = orig.media_filename().unwrap_or("attachment.bin").to_owned();
-                let mime = orig
-                    .media_mimetype()
-                    .unwrap_or("application/octet-stream")
-                    .to_owned();
-                match client
-                    .download_media_with_keys(mxc, enc, false, keys.as_ref())
-                    .await
-                {
-                    Ok(bytes) => match client
-                        .upload_media(bytes, &fname, &mime, is_enc_target, orig.is_voice_message())
-                        .await
-                    {
-                        Ok(base_content) => {
-                            let cap = orig.media_caption().unwrap_or("").to_owned();
-                            let params = SendMessageParams {
-                                room_id: to_room_id,
-                                base_content: Some(base_content),
-                                text: cap,
-                                relates_to: None,
-                                mentions: None,
-                                url_previews: Vec::new(),
-                                extra: None,
-                            };
-                            match client.send_message(params).await {
-                                Ok(ev) => {
-                                    handle.update(move |st, _| st.chat.apply_local_echo(ev));
-                                }
-                                Err(e) => {
-                                    let msg = format!("Forward failed: {e}");
-                                    handle.update(move |st, tx| st.set_toast_tx(msg, tx));
-                                }
-                            }
-                            return;
-                        }
-                        Err(e) => {
-                            let msg = format!("Forward media upload failed: {e}");
-                            handle.update(move |st, tx| st.set_toast_tx(msg, tx));
-                            return;
-                        }
-                    },
-                    Err(e) => {
-                        let msg = format!("Forward media download failed: {e}");
-                        handle.update(move |st, tx| st.set_toast_tx(msg, tx));
-                        return;
-                    }
-                }
-            }
-            let body = orig.body().to_owned();
-            if !body.is_empty() {
-                let params = SendMessageParams {
-                    room_id: to_room_id,
-                    base_content: None,
-                    text: format!("↷ Forwarded\n\n{body}"),
-                    relates_to: None,
-                    mentions: None,
-                    url_previews: Vec::new(),
-                    extra: None,
-                };
-                match client.send_message(params).await {
-                    Ok(ev) => {
-                        handle.update(move |st, _| st.chat.apply_local_echo(ev));
-                    }
-                    Err(e) => {
-                        let msg = format!("Forward failed: {e}");
-                        handle.update(move |st, tx| st.set_toast_tx(msg, tx));
-                    }
-                }
-            }
+            forward_messages_flow(
+                &client,
+                &handle,
+                &from_room_id,
+                event_ids,
+                &to_room_id,
+                &to_room_name,
+            )
+            .await;
         }
         UiAction::SendPoll {
             room_id,
@@ -346,6 +279,253 @@ async fn get_pinned_events(handle: &AppHandle<UiState>, room_id: &str) -> Vec<St
 }
 
 
+async fn forward_messages_flow(
+    client: &GomuksClient,
+    handle: &AppHandle<UiState>,
+    from_room_id: &str,
+    event_ids: Vec<String>,
+    to_room_id: &str,
+    to_room_name: &str,
+) {
+    if event_ids.is_empty() {
+        return;
+    }
+    const MAX_CONCURRENT_FORWARD_PREP: usize = 3;
+    const MAX_PRECACHE_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+
+    enum PreparedForward {
+        Media {
+            base_content: Value,
+            caption: String,
+            preview_bytes: Option<Vec<u8>>,
+        },
+        Text(String),
+    }
+
+    let total = event_ids.len();
+    let is_enc_target = is_room_encrypted(handle, to_room_id).await;
+    let sem = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_FORWARD_PREP));
+    let mut prep_set = tokio::task::JoinSet::new();
+
+    for (idx, eid) in event_ids.into_iter().enumerate() {
+        let sem_c = Arc::clone(&sem);
+        let client_c = client.clone();
+        let from_rid = from_room_id.to_owned();
+        prep_set.spawn(async move {
+            let _permit = sem_c.acquire_owned().await.ok();
+            let orig = match client_c.get_event(&from_rid, &eid).await {
+                Ok(ev) => ev,
+                Err(e) => return (idx, Err(format!("Could not load message: {e}"))),
+            };
+            if orig.is_redacted() {
+                return (idx, Err("Message was deleted".to_owned()));
+            }
+            if let Some((mxc, enc)) = orig.media_mxc() {
+                let keys = orig.media_file_keys();
+                let fname = orig.media_filename().unwrap_or("attachment.bin").to_owned();
+                let mime = orig
+                    .media_mimetype()
+                    .unwrap_or("application/octet-stream")
+                    .to_owned();
+                let bytes = match client_c
+                    .download_media_with_keys(mxc, enc, false, keys.as_ref())
+                    .await
+                {
+                    Ok(b) => b,
+                    Err(e) => return (idx, Err(format!("Media download failed: {e}"))),
+                };
+                let preview_bytes = if mime.starts_with("image/")
+                    && bytes.len() <= MAX_PRECACHE_IMAGE_BYTES
+                {
+                    Some(bytes.clone())
+                } else {
+                    None
+                };
+                match client_c
+                    .upload_media(bytes, &fname, &mime, is_enc_target, orig.is_voice_message())
+                    .await
+                {
+                    Ok(base_content) => {
+                        let caption = orig
+                            .media_caption()
+                            .map(|c| chat_state::strip_forwarded_prefix(c).trim().to_owned())
+                            .unwrap_or_default();
+                        return (
+                            idx,
+                            Ok(PreparedForward::Media {
+                                base_content,
+                                caption,
+                                preview_bytes,
+                            }),
+                        );
+                    }
+                    Err(e) => return (idx, Err(format!("Media upload failed: {e}"))),
+                }
+            }
+
+            if let Some(poll) = orig.poll_start_info() {
+                let opts = poll
+                    .answers
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| format!("{}. {}", i + 1, a.text))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let text = if opts.is_empty() {
+                    poll.question
+                } else {
+                    format!("{}\n{opts}", poll.question)
+                };
+                return (idx, Ok(PreparedForward::Text(format!("↷ Forwarded\n\n{text}"))));
+            }
+
+            if let Some(loc) = orig.location_info() {
+                let text = if loc.description.trim().is_empty() {
+                    loc.geo_uri
+                } else {
+                    format!("{} ({})", loc.description.trim(), loc.geo_uri)
+                };
+                return (idx, Ok(PreparedForward::Text(format!("↷ Forwarded\n\n{text}"))));
+            }
+
+            let raw_body = orig.body();
+            let no_reply = chat_state::strip_plain_reply_fallback(
+                raw_body,
+                orig.reply_to_event_id().is_some(),
+            );
+            let clean = chat_state::strip_forwarded_prefix(no_reply).trim();
+            if clean.is_empty() {
+                return (idx, Err("Empty message".to_owned()));
+            }
+            (idx, Ok(PreparedForward::Text(format!("↷ Forwarded\n\n{clean}"))))
+        });
+    }
+
+    let mut prepared: Vec<Option<PreparedForward>> = (0..total).map(|_| None).collect();
+    let mut failed_count = 0usize;
+    let mut first_err: Option<String> = None;
+
+    while let Some(joined) = prep_set.join_next().await {
+        match joined {
+            Ok((idx, Ok(item))) => {
+                if idx < prepared.len() {
+                    prepared[idx] = Some(item);
+                }
+            }
+            Ok((_idx, Err(err))) => {
+                failed_count += 1;
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
+            Err(e) => {
+                failed_count += 1;
+                warn!("forward prep task join error: {e}");
+            }
+        }
+    }
+
+    let mut precache_images: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut echoes: Vec<MatrixEvent> = Vec::with_capacity(total);
+    let mut sent_count = 0usize;
+
+    for item in prepared.into_iter().flatten() {
+        let params = match item {
+            PreparedForward::Media {
+                base_content,
+                caption,
+                preview_bytes,
+            } => {
+                if let Some(bytes) = preview_bytes
+                    && let Some(mxc) = extract_uploaded_mxc(&base_content)
+                {
+                    precache_images.push((mxc.to_owned(), bytes));
+                }
+                SendMessageParams {
+                    room_id: to_room_id.to_owned(),
+                    base_content: Some(base_content),
+                    text: caption,
+                    relates_to: None,
+                    mentions: None,
+                    url_previews: Vec::new(),
+                    extra: None,
+                }
+            }
+            PreparedForward::Text(body) => SendMessageParams {
+                room_id: to_room_id.to_owned(),
+                base_content: None,
+                text: body,
+                relates_to: None,
+                mentions: None,
+                url_previews: Vec::new(),
+                extra: None,
+            },
+        };
+        match client.send_message(params).await {
+            Ok(ev) => {
+                sent_count += 1;
+                echoes.push(ev);
+            }
+            Err(e) => {
+                failed_count += 1;
+                if first_err.is_none() {
+                    first_err = Some(e.to_string());
+                }
+            }
+        }
+    }
+
+    let rid_target = to_room_id.to_owned();
+    let toast_msg = if sent_count == 0 {
+        format!(
+            "Forward failed: {}",
+            first_err.unwrap_or_else(|| "could not send".to_owned())
+        )
+    } else if failed_count > 0 {
+        format!("Forwarded {sent_count} of {total} items to {to_room_name} ({failed_count} failed)")
+    } else if sent_count == 1 {
+        format!("Forwarded to {to_room_name}")
+    } else {
+        format!("Forwarded {sent_count} items to {to_room_name}")
+    };
+
+    handle.update(move |st, tx| {
+        for (mxc, bytes) in precache_images {
+            let key = UiState::media_cache_key(&mxc, false);
+            if !st.loaded_images.contains_key(&key) {
+                st.store_decoded_image(key, bytes, false);
+            }
+        }
+        if !echoes.is_empty() {
+            let is_selected = st.chat.selected_room_id.as_deref() == Some(rid_target.as_str());
+            let prev_len = if is_selected {
+                st.chat
+                    .rooms
+                    .get(&rid_target)
+                    .map(|r| r.projected.len())
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            st.chat.apply_local_echo_batch(echoes);
+            st.queue_visible_media();
+            if is_selected && !st.scrolled_up {
+                let new_len = st
+                    .chat
+                    .rooms
+                    .get(&rid_target)
+                    .map(|r| r.projected.len())
+                    .unwrap_or(0);
+                tx.scroll_to_bottom("chat-scroll");
+                if new_len > prev_len {
+                    tx.grow_visible_tail("chat-rows");
+                }
+            }
+        }
+        st.set_toast_tx(toast_msg, tx);
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn send_message_flow(
     client: &GomuksClient,
@@ -367,7 +547,9 @@ async fn send_message_flow(
 
     if !attachments.is_empty() {
         const MAX_CONCURRENT_UPLOADS: usize = 3;
+        const MAX_PRECACHE_IMAGE_BYTES: usize = 20 * 1024 * 1024;
         let total = attachments.len();
+        let batch_id = start_upload_batch_ui(handle, room_id, total).await;
         let sem = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_UPLOADS));
         let mut uploads = tokio::task::JoinSet::new();
 
@@ -377,22 +559,40 @@ async fn send_message_flow(
             uploads.spawn(async move {
                 let _permit = sem_c.acquire_owned().await.ok();
                 let fname = att.filename.clone();
+                let preview_bytes = if att.mime.starts_with("image/")
+                    && att.bytes.len() <= MAX_PRECACHE_IMAGE_BYTES
+                {
+                    Some(att.bytes.clone())
+                } else {
+                    None
+                };
                 let res = client_c
                     .upload_media(att.bytes, &att.filename, &att.mime, is_encrypted, false)
                     .await;
-                (idx, fname, res)
+                (idx, fname, preview_bytes, res)
             });
         }
 
-        let mut ordered: Vec<Option<(String, Value)>> = vec![None; total];
+        struct UploadedAttachment {
+            base_content: Value,
+            preview_bytes: Option<Vec<u8>>,
+        }
+
+        let mut ordered: Vec<Option<UploadedAttachment>> = (0..total).map(|_| None).collect();
         while let Some(joined) = uploads.join_next().await {
+            if let Some(bid) = batch_id {
+                handle.update(move |st, _| st.advance_upload_batch(bid));
+            }
             match joined {
-                Ok((idx, fname, Ok(base_content))) => {
+                Ok((idx, _fname, preview_bytes, Ok(base_content))) => {
                     if idx < ordered.len() {
-                        ordered[idx] = Some((fname, base_content));
+                        ordered[idx] = Some(UploadedAttachment {
+                            base_content,
+                            preview_bytes,
+                        });
                     }
                 }
-                Ok((_idx, fname, Err(e))) => {
+                Ok((_idx, fname, _, Err(e))) => {
                     let msg = format!("Upload failed ({fname}): {e}");
                     handle.update(move |st, tx| st.set_toast_tx(msg, tx));
                 }
@@ -402,8 +602,11 @@ async fn send_message_flow(
             }
         }
 
-        let uploaded: Vec<(String, Value)> = ordered.into_iter().flatten().collect();
+        let mut uploaded: Vec<UploadedAttachment> = ordered.into_iter().flatten().collect();
         if uploaded.is_empty() {
+            if let Some(bid) = batch_id {
+                handle.update(move |st, _| st.finish_upload_batch(bid));
+            }
             if !text.is_empty() {
                 let rid_restore = room_id.to_owned();
                 let text_restore = text.clone();
@@ -419,10 +622,27 @@ async fn send_message_flow(
             return;
         }
 
+        if let Some(bid) = batch_id {
+            handle.update(move |st, _| st.mark_upload_batch_sending(bid));
+        }
+
+        // Pre-seed newly uploaded local images into the decoded cache so outgoing single photos
+        // and MediaAlbums paint at full resolution on Frame 1 with zero spinner/re-download flash.
+        let mut precache_images: Vec<(String, Vec<u8>)> = Vec::new();
+        for item in &mut uploaded {
+            if let Some(mxc) = extract_uploaded_mxc(&item.base_content).map(str::to_owned)
+                && let Some(bytes) = item.preview_bytes.take()
+            {
+                precache_images.push((mxc, bytes));
+            }
+        }
+
         let last_idx = uploaded.len() - 1;
+        let mut echoes: Vec<MatrixEvent> = Vec::with_capacity(uploaded.len());
         let mut any_sent = false;
         let mut caption_delivered = false;
-        for (send_idx, (_fname, base_content)) in uploaded.into_iter().enumerate() {
+        for (send_idx, item) in uploaded.into_iter().enumerate() {
+            let base_content = item.base_content;
             let is_first = send_idx == 0;
             let is_last = send_idx == last_idx;
             let item_relates = build_relates_to(
@@ -455,10 +675,7 @@ async fn send_message_flow(
                     if is_last {
                         caption_delivered = true;
                     }
-                    handle.update(move |st, _| {
-                        st.chat.apply_local_echo(ev);
-                        st.queue_visible_media();
-                    });
+                    echoes.push(ev);
                 }
                 Err(e) => {
                     let msg = format!("Send media failed: {e}");
@@ -483,7 +700,7 @@ async fn send_message_flow(
                 };
                 match client.send_message(params).await {
                     Ok(ev) => {
-                        handle.update(move |st, _| st.chat.apply_local_echo(ev));
+                        echoes.push(ev);
                     }
                     Err(e) => {
                         let msg = format!("Send message failed: {e}");
@@ -494,6 +711,9 @@ async fn send_message_flow(
                 let rid_restore = room_id.to_owned();
                 let text_restore = text.clone();
                 handle.update(move |st, tx| {
+                    if let Some(bid) = batch_id {
+                        st.finish_upload_batch(bid);
+                    }
                     if st.chat.selected_room_id.as_deref() == Some(rid_restore.as_str())
                         && st.composer_edit.text.trim().is_empty()
                     {
@@ -501,8 +721,53 @@ async fn send_message_flow(
                     }
                     st.set_toast_tx("Send failed — message restored", tx);
                 });
+                return;
             }
         }
+
+        let rid_done = room_id.to_owned();
+        handle.update(move |st, tx| {
+            if let Some(bid) = batch_id {
+                st.finish_upload_batch(bid);
+            }
+            for (mxc, bytes) in precache_images {
+                let key = UiState::media_cache_key(&mxc, false);
+                if !st.loaded_images.contains_key(&key) {
+                    st.store_decoded_image(key, bytes, false);
+                }
+            }
+            let is_selected = st.chat.selected_room_id.as_deref() == Some(rid_done.as_str());
+            let prev_len = if is_selected {
+                st.chat
+                    .rooms
+                    .get(&rid_done)
+                    .map(|r| r.projected.len())
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            st.chat.apply_local_echo_batch(echoes);
+            st.queue_visible_media();
+            if is_selected {
+                let new_len = st
+                    .chat
+                    .rooms
+                    .get(&rid_done)
+                    .map(|r| r.projected.len())
+                    .unwrap_or(0);
+                if !st.scrolled_up {
+                    tx.scroll_to_bottom("chat-scroll");
+                    if new_len > prev_len {
+                        tx.grow_visible_tail("chat-rows");
+                    }
+                }
+            }
+            if st.bubbles.expanded_room_id.as_deref() == Some(rid_done.as_str()) {
+                st.bubbles.scroll_bottom_gen = st.bubbles.scroll_bottom_gen.wrapping_add(1);
+                st.bubbles.bump();
+                st.sync_bubble_overlays(false);
+            }
+        });
         return;
     }
 
@@ -532,6 +797,34 @@ async fn send_message_flow(
             handle.update(move |st, tx| st.set_toast_tx(msg, tx));
         }
     }
+}
+
+async fn start_upload_batch_ui(
+    handle: &AppHandle<UiState>,
+    room_id: &str,
+    total: usize,
+) -> Option<u64> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let rid = room_id.to_owned();
+    let tx_slot = Arc::new(std::sync::Mutex::new(Some(tx)));
+    handle.update(move |st, _| {
+        let id = st.start_upload_batch(rid, total);
+        if let Ok(mut g) = tx_slot.lock()
+            && let Some(sender) = g.take()
+        {
+            let _ = sender.send(id);
+        }
+    });
+    rx.await.ok()
+}
+
+fn extract_uploaded_mxc(base_content: &Value) -> Option<&str> {
+    base_content
+        .get("file")
+        .and_then(|f| f.get("url"))
+        .and_then(Value::as_str)
+        .or_else(|| base_content.get("url").and_then(Value::as_str))
+        .filter(|u| u.starts_with("mxc://"))
 }
 
 pub(crate) fn build_relates_to(

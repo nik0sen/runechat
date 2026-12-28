@@ -10,8 +10,8 @@ use rune::{
 
 use crate::icons::{self, menu_divider, menu_row, ui_icon};
 use crate::state::{
-    ActiveModal, EmojiPickerTarget, OrganizeTab,
-    RoomInfoSection, UiAction, UiState,
+    ActiveModal, EmojiPickerTarget, OrganizeTab, RoomInfoSection, UiAction, UiState,
+    build_forward_summary_for_rows, is_message_selectable,
 };
 use crate::theme::{
     Palette, TYPE_BADGE, TYPE_META, TYPE_SUB,
@@ -230,14 +230,46 @@ pub(super) fn build_message_menu(
                 );
             }
         }))
-        .child(menu_row(&icons::FORWARD, "Forward to Room…", false, pal, {
-            let rid = rid.clone();
-            let eid = eid.clone();
-            let preview = preview.clone();
-            move |st, tx| {
-                st.open_forward_modal(rid.clone(), eid.clone(), preview.clone(), tx);
+        .child({
+            let rid_fwd = rid.clone();
+            if is_bundle && target_item.is_none() && all_bundle_event_ids.len() > 1 {
+                let ids_fwd = all_bundle_event_ids.clone();
+                let summary_fwd = build_forward_summary_for_rows(&[msg]);
+                let fwd_label = format!("Forward All ({})…", ids_fwd.len());
+                menu_row(&icons::FORWARD, &fwd_label, false, pal, move |st, tx| {
+                    st.open_forward_events(
+                        rid_fwd.clone(),
+                        ids_fwd.clone(),
+                        summary_fwd.clone(),
+                        tx,
+                    );
+                })
+            } else {
+                let eid_fwd = eid.clone();
+                let preview_fwd = preview.clone();
+                menu_row(&icons::FORWARD, "Forward to Room…", false, pal, move |st, tx| {
+                    st.open_forward_modal(rid_fwd.clone(), eid_fwd.clone(), preview_fwd.clone(), tx);
+                })
             }
-        }))
+        });
+
+    if is_message_selectable(msg) {
+        let rid_sel = rid.clone();
+        let rk_sel = msg.row_key.clone();
+        card = card.child(menu_row(
+            &icons::CHECK_CIRCLE_2,
+            "Select Messages",
+            false,
+            pal,
+            move |st, tx| {
+                st.active_modal = None;
+                st.context_anchor = None;
+                st.enter_message_selection(rid_sel.clone(), Some(rk_sel.clone()), tx);
+            },
+        ));
+    }
+
+    card = card
         .child(menu_row(
             if is_pinned { &icons::PIN_OFF } else { &icons::PIN },
             if is_pinned { "Unpin Message" } else { "Pin Message" },
@@ -604,6 +636,15 @@ pub(super) fn build_room_menu(s: &UiState, room_id: &str, pal: &Palette) -> El {
                 st.close_active_modal(tx);
                 st.select_room(&rid_s, tx);
                 st.open_search(tx);
+            }
+        }))
+        .child(menu_row(&icons::CHECK_CIRCLE_2, "Select Messages", false, pal, {
+            let rid_sel = rid.clone();
+            move |st, tx| {
+                st.active_modal = None;
+                st.context_anchor = None;
+                st.select_room(&rid_sel, tx);
+                st.enter_message_selection(rid_sel.clone(), None, tx);
             }
         }))
         .child(menu_row(&icons::INFO, info_label, false, pal, {

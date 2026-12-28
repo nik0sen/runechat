@@ -106,6 +106,7 @@ pub(super) async fn run_server_event_bridge(
             let mut flush_pending_reads = false;
             let mut needs_media_scan = false;
             let mut appended_active = false;
+            let mut grew_active_tail = false;
             let active_before = st.chat.selected_room_id.clone();
             let mut alerts_out: Vec<NotificationAlert> = Vec::new();
             let mut dismissed_set: HashSet<String> = HashSet::new();
@@ -190,7 +191,27 @@ pub(super) async fn run_server_event_bridge(
                             || active_before.as_deref().is_some_and(|rid| {
                                 sync.rooms.get(rid).is_some_and(|sr| sr.reset)
                             });
+                        let (prev_active_len, prev_active_tail_key) = active_before
+                            .as_deref()
+                            .and_then(|rid| st.chat.rooms.get(rid))
+                            .map(|r| {
+                                (
+                                    r.projected.len(),
+                                    r.projected.last().map(|m| m.row_key.clone()),
+                                )
+                            })
+                            .unwrap_or((0, None));
                         let alerts = st.chat.apply_sync_complete(*sync);
+                        let (new_active_len, new_active_tail_key) = active_before
+                            .as_deref()
+                            .and_then(|rid| st.chat.rooms.get(rid))
+                            .map(|r| {
+                                (
+                                    r.projected.len(),
+                                    r.projected.last().map(|m| m.row_key.clone()),
+                                )
+                            })
+                            .unwrap_or((0, None));
                         for rid in synced_was_unread {
                             if st
                                 .chat
@@ -210,6 +231,12 @@ pub(super) async fn run_server_event_bridge(
                         alerts_out.extend(alerts);
                         if sync_appended_active {
                             appended_active = true;
+                            if !sync_reset_active
+                                && new_active_len > prev_active_len
+                                && new_active_tail_key != prev_active_tail_key
+                            {
+                                grew_active_tail = true;
+                            }
                         }
                         needs_media_scan = true;
                         changed = true;
@@ -225,12 +252,7 @@ pub(super) async fn run_server_event_bridge(
                         }
                     }
                     ServerEvent::SendComplete(sc) => {
-                        let is_active =
-                            st.chat.selected_room_id.as_deref() == Some(sc.event.room_id.as_str());
                         st.chat.apply_send_complete(*sc);
-                        if is_active {
-                            st.timeline_prefix_ver = st.timeline_prefix_ver.wrapping_add(1);
-                        }
                         needs_media_scan = true;
                         changed = true;
                     }
@@ -276,7 +298,7 @@ pub(super) async fn run_server_event_bridge(
                         });
                     }
                 }
-                if appended_active && !st.scrolled_up {
+                if grew_active_tail && !st.scrolled_up {
                     tx.grow_visible_tail("chat-rows");
                 }
                 if !live_bubble_rooms.is_empty()

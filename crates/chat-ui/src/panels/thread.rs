@@ -95,8 +95,8 @@ pub fn build_thread_panel(s: &UiState, pal: &Palette, kit: &Rc<Kit>) -> El {
                     .child(el().grow(1.0).h(1.0).fill(pal.border_subtle)),
             );
         }
-        let rev = message_row_memo_key(s, msg, theme_ver, compact, true, false);
-        scroll = scroll.child(memo(format!("th-row-{}", msg.event_id), rev, || {
+        let rev = message_row_memo_key(s, msg, theme_ver, compact, true, false, false, false);
+        scroll = scroll.child(memo(format!("th-row-{}", msg.row_key), rev, || {
             build_message_row(s, &rid, msg, pal, kit, true)
         }));
     }

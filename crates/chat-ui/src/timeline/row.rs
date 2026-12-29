@@ -18,7 +18,7 @@ use crate::icons::{self, ui_icon};
 use crate::sidebar::build_avatar;
 use crate::state::{
     ActiveModal, EmojiPickerTarget, UiAction, UiState, build_forward_summary_for_rows,
-    is_message_selectable,
+    collect_bundle_download_items, is_message_selectable,
 };
 use crate::theme::{
     Palette, TYPE_BADGE, TYPE_CAPTION, TYPE_META, TYPE_SENDER, TYPE_SUB, TYPE_TIME, ui_style,
@@ -869,6 +869,18 @@ fn build_hover_toolbar(
                     .help("Forward"),
                 );
             }
+        }
+
+        // Download All for grouped photo albums and multi-file bundles
+        let dl_items = collect_bundle_download_items(msg);
+        if dl_items.len() >= 2 {
+            let tip = format!("Download All ({})…", dl_items.len());
+            bar = bar.child(
+                toolbar_icon_btn(&icons::DOWNLOAD, pal.fg_mid, pal, move |st, tx| {
+                    st.prompt_download_media_batch(dl_items.clone(), tx);
+                })
+                .help(tip),
+            );
         }
     }
 

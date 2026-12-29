@@ -11,7 +11,7 @@ use rune::{
 use crate::icons::{self, menu_divider, menu_row, ui_icon};
 use crate::state::{
     ActiveModal, EmojiPickerTarget, OrganizeTab, RoomInfoSection, UiAction, UiState,
-    build_forward_summary_for_rows, is_message_selectable,
+    build_forward_summary_for_rows, collect_bundle_download_items, is_message_selectable,
 };
 use crate::theme::{
     Palette, TYPE_BADGE, TYPE_META, TYPE_SUB,
@@ -187,7 +187,24 @@ pub(super) fn build_message_menu(
                 }));
             }
         }
+        let all_dl = collect_bundle_download_items(msg);
+        if all_dl.len() >= 2 {
+            let dl_label = format!("Download All ({})…", all_dl.len());
+            card = card.child(menu_row(&icons::DOWNLOAD, &dl_label, false, pal, move |st, tx| {
+                st.prompt_download_media_batch(all_dl.clone(), tx);
+            }));
+        }
         card = card.child(menu_divider(pal));
+    } else if is_bundle {
+        let all_dl = collect_bundle_download_items(msg);
+        if all_dl.len() >= 2 {
+            let dl_label = format!("Download All ({})…", all_dl.len());
+            card = card
+                .child(menu_row(&icons::DOWNLOAD, &dl_label, false, pal, move |st, tx| {
+                    st.prompt_download_media_batch(all_dl.clone(), tx);
+                }))
+                .child(menu_divider(pal));
+        }
     }
     if let Some(sel) = selected_text.filter(|t| !t.trim().is_empty()) {
         let sel_owned = sel.to_owned();

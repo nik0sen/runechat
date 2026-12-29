@@ -162,6 +162,33 @@ pub fn build_composer(s: &UiState, room: &RoomState, pal: &Palette, kit: &Rc<Kit
             )
             .child(spacer());
 
+        if stats.media_count >= 1 {
+            let dl_label = if stats.media_count == 1 {
+                "Download".to_owned()
+            } else {
+                format!("Download ({})", stats.media_count)
+            };
+            bar = bar.child(
+                row()
+                    .key("selection-download-btn")
+                    .px(10.0)
+                    .py(6.0)
+                    .gap(6.0)
+                    .center_y()
+                    .radius(pal.radii.control)
+                    .fill(Color::TRANSPARENT)
+                    .hover_fill(pal.bg_elevated)
+                    .border(1.0, pal.border_subtle)
+                    .press_scale(0.96)
+                    .motion(motion::SNAP)
+                    .on_press(|st: &mut UiState, tx: &mut Tx| {
+                        st.download_selected_messages(tx);
+                    })
+                    .child(ui_icon(&icons::DOWNLOAD, 13.5, pal.fg_mid))
+                    .child(text(dl_label).font(TYPE_META).color(pal.fg_mid)),
+            );
+        }
+
         if stats.has_copyable {
             bar = bar.child(
                 row()

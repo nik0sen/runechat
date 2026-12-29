@@ -25,8 +25,8 @@ pub use bubbles::{
     save_bubble_settings_sync,
 };
 pub use state::{
-    ActionSink, ActiveModal, AudioPlaybackUi, DRAWER_WIDTH, EmojiPickerTarget, ForwardSummary,
-    GIF_DEBOUNCE_WAKE, GifItem, GifPickerState, GifTab, HIGHLIGHT_WAKE, InlineVideoPlayer,
+    ActionSink, ActiveModal, AudioPlaybackUi, DRAWER_WIDTH, DownloadMediaItem, EmojiPickerTarget,
+    ForwardSummary, GIF_DEBOUNCE_WAKE, GifItem, GifPickerState, GifTab, HIGHLIGHT_WAKE, InlineVideoPlayer,
     LightboxState, MediaFilter, MemberInspectState, MessageSelection, NewChatTab, OrganizeTab,
     RightDrawerTab, RoomInfoSection, SIDEBAR_COMPACT_THRESHOLD, SIDEBAR_WIDTH_DEFAULT,
     SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, SPACES_RAIL_WIDTH, SettingsTab, TOAST_WAKE, UiAction,

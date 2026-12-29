@@ -4,14 +4,15 @@
 use std::collections::HashSet;
 
 use chat_state::{MessageKind, TimelineMessage, strip_bridge_suffix};
-use rune::Tx;
+use rune::{FileDialogOptions, Tx};
 
-use super::{ActiveModal, ForwardSummary, MessageSelection, UiAction, UiState};
+use super::{ActiveModal, DownloadMediaItem, ForwardSummary, MessageSelection, UiAction, UiState};
 
 #[derive(Debug, Clone, Default)]
 pub struct SelectedMessagesStats {
     pub row_count: usize,
     pub event_count: usize,
+    pub media_count: usize,
     pub all_own: bool,
     pub has_copyable: bool,
 }
@@ -161,6 +162,106 @@ fn message_forward_preview(msg: &TimelineMessage) -> String {
     } else {
         clean
     }
+}
+
+fn default_ext_for_mime(mime: Option<&str>, is_photo: bool) -> &'static str {
+    match mime.map(|m| m.split(';').next().unwrap_or("").trim().to_ascii_lowercase()).as_deref() {
+        Some("image/jpeg" | "image/jpg") => "jpg",
+        Some("image/png") => "png",
+        Some("image/webp") => "webp",
+        Some("image/gif") => "gif",
+        Some("image/avif") => "avif",
+        Some("video/mp4") => "mp4",
+        Some("video/webm") => "webm",
+        Some("video/quicktime") => "mov",
+        Some("audio/ogg") => "ogg",
+        Some("audio/mpeg") => "mp3",
+        Some("audio/mp4" | "audio/m4a") => "m4a",
+        Some("application/pdf") => "pdf",
+        _ if is_photo => "jpg",
+        _ => "bin",
+    }
+}
+
+/// Collects all downloadable media items from a grouped `MediaAlbum` or `FileBundle` row.
+pub fn collect_bundle_download_items(msg: &TimelineMessage) -> Vec<DownloadMediaItem> {
+    if !matches!(msg.kind, MessageKind::MediaAlbum | MessageKind::FileBundle)
+        || msg.bundle_items.len() < 2
+    {
+        return Vec::new();
+    }
+    let is_album = matches!(msg.kind, MessageKind::MediaAlbum);
+    msg.bundle_items
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, item)| {
+            let mxc = item.mxc.as_deref()?.to_owned();
+            let ext = default_ext_for_mime(item.mimetype.as_deref(), is_album);
+            let filename = item
+                .filename
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    if is_album {
+                        format!("photo-{}.{ext}", idx + 1)
+                    } else {
+                        format!("attachment-{}.{ext}", idx + 1)
+                    }
+                });
+            Some(DownloadMediaItem {
+                mxc,
+                encrypted: item.encrypted,
+                keys: item.keys.clone(),
+                filename,
+            })
+        })
+        .collect()
+}
+
+fn collect_message_download_items(msg: &TimelineMessage, out: &mut Vec<DownloadMediaItem>) {
+    if matches!(msg.kind, MessageKind::MediaAlbum | MessageKind::FileBundle)
+        && msg.bundle_items.len() >= 2
+    {
+        out.extend(collect_bundle_download_items(msg));
+        return;
+    }
+    let is_media = matches!(
+        msg.kind,
+        MessageKind::Image
+            | MessageKind::Video
+            | MessageKind::Audio
+            | MessageKind::File
+            | MessageKind::Sticker
+    );
+    if !is_media {
+        return;
+    }
+    let Some(mxc) = msg.media_mxc.as_deref() else {
+        return;
+    };
+    let is_photo = matches!(msg.kind, MessageKind::Image | MessageKind::Sticker);
+    let ext = default_ext_for_mime(msg.media_mimetype.as_deref(), is_photo);
+    let fallback_prefix = match msg.kind {
+        MessageKind::Image | MessageKind::Sticker => "photo",
+        MessageKind::Video => "video",
+        MessageKind::Audio => "voice-note",
+        _ => "file",
+    };
+    let filename = msg
+        .media_filename
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("{fallback_prefix}-{}.{ext}", out.len() + 1));
+    out.push(DownloadMediaItem {
+        mxc: mxc.to_owned(),
+        encrypted: msg.media_encrypted,
+        keys: msg.media_keys.clone(),
+        filename,
+    });
 }
 
 fn expand_row_event_ids(msg: &TimelineMessage, out: &mut Vec<String>) {
@@ -434,6 +535,7 @@ impl UiState {
             ..Default::default()
         };
         let mut ev_buf = Vec::new();
+        let mut dl_buf = Vec::new();
         for msg in &room.projected {
             if !sel.row_keys.contains(&msg.row_key) || !is_message_selectable(msg) {
                 continue;
@@ -442,6 +544,9 @@ impl UiState {
             ev_buf.clear();
             expand_row_event_ids(msg, &mut ev_buf);
             stats.event_count += ev_buf.len();
+            dl_buf.clear();
+            collect_message_download_items(msg, &mut dl_buf);
+            stats.media_count += dl_buf.len();
             if !msg.is_own {
                 stats.all_own = false;
             }
@@ -502,6 +607,60 @@ impl UiState {
             format!("Copied {n} messages")
         };
         self.set_toast_tx(toast, tx);
+    }
+
+    /// Opens a native folder picker to save all `items` into a chosen directory.
+    pub fn prompt_download_media_batch(&mut self, items: Vec<DownloadMediaItem>, tx: &mut Tx) {
+        if items.is_empty() {
+            return;
+        }
+        let count = items.len();
+        let title = if count == 1 {
+            "Save item to folder".to_owned()
+        } else {
+            format!("Save {count} items to folder")
+        };
+        let opts = FileDialogOptions {
+            title,
+            ..Default::default()
+        }
+        .confirm_label("Save Here");
+        tx.open_folder(opts, move |st: &mut UiState, res, tx| {
+            st.active_modal = None;
+            st.context_anchor = None;
+            if let Ok(Some(dir)) = res {
+                st.exit_message_selection(Some(tx));
+                let toast = if count == 1 {
+                    "Saving item…".to_owned()
+                } else {
+                    format!("Saving {count} items…")
+                };
+                st.set_toast_tx(toast, tx);
+                st.emit(UiAction::SaveMediaBatchToDir { items, dir });
+            }
+        });
+    }
+
+    pub fn download_selected_messages(&mut self, tx: &mut Tx) {
+        let Some(sel) = self.msg_selection.as_ref() else {
+            return;
+        };
+        let room_id = sel.room_id.clone();
+        let items = {
+            let Some(room) = self.chat.rooms.get(&room_id) else {
+                return;
+            };
+            let mut out = Vec::new();
+            for msg in &room.projected {
+                if sel.row_keys.contains(&msg.row_key) && is_message_selectable(msg) {
+                    collect_message_download_items(msg, &mut out);
+                }
+            }
+            out
+        };
+        if !items.is_empty() {
+            self.prompt_download_media_batch(items, tx);
+        }
     }
 
     pub fn open_forward_for_selection(&mut self, tx: &mut Tx) {

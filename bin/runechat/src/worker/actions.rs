@@ -274,6 +274,7 @@ pub(super) async fn handle_action(
         }
         UiAction::RequestMedia { .. }
         | UiAction::SaveMediaToPath { .. }
+        | UiAction::SaveMediaBatchToDir { .. }
         | UiAction::OpenMediaExternally { .. }
         | UiAction::ToggleAudio { .. }
         | UiAction::SeekAudio { .. }

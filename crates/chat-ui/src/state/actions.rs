@@ -15,6 +15,14 @@ use rune::{Live, LiveText, Player, PlayerState};
 pub type ActionSink = Arc<dyn Fn(UiAction) + Send + Sync>;
 
 #[derive(Debug, Clone)]
+pub struct DownloadMediaItem {
+    pub mxc: String,
+    pub encrypted: bool,
+    pub keys: Option<EncryptedFileKeys>,
+    pub filename: String,
+}
+
+#[derive(Debug, Clone)]
 pub enum UiAction {
     Login {
         homeserver: String,
@@ -204,6 +212,10 @@ pub enum UiAction {
         encrypted: bool,
         keys: Option<EncryptedFileKeys>,
         dest: PathBuf,
+    },
+    SaveMediaBatchToDir {
+        items: Vec<DownloadMediaItem>,
+        dir: PathBuf,
     },
     OpenMediaExternally {
         mxc: String,

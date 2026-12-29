@@ -81,6 +81,74 @@ pub(super) async fn handle_media_action(
                 handle.update(move |st, tx| st.set_toast_tx(msg, tx));
             }
         },
+        UiAction::SaveMediaBatchToDir { items, dir } => {
+            if items.is_empty() {
+                return;
+            }
+            if let Err(e) = tokio::fs::create_dir_all(&dir).await {
+                let msg = format!("Could not create folder: {e}");
+                handle.update(move |st, tx| st.set_toast_tx(msg, tx));
+                return;
+            }
+
+            // Pre-allocate collision-safe destination paths in staging order so concurrent writes
+            // never overwrite each other (e.g. multiple album photos named `image.jpg`).
+            let mut used_names: std::collections::HashSet<String> =
+                std::collections::HashSet::with_capacity(items.len());
+            let mut jobs: Vec<(chat_ui::DownloadMediaItem, std::path::PathBuf)> =
+                Vec::with_capacity(items.len());
+            for (idx, item) in items.into_iter().enumerate() {
+                let dest = unique_dest_path(&dir, &item.filename, idx, &mut used_names);
+                jobs.push((item, dest));
+            }
+
+            const MAX_CONCURRENT_SAVES: usize = 4;
+            let total = jobs.len();
+            let sem = Arc::new(Semaphore::new(MAX_CONCURRENT_SAVES));
+            let mut set = tokio::task::JoinSet::new();
+
+            for (item, dest) in jobs {
+                let sem_c = Arc::clone(&sem);
+                let client_c = client.clone();
+                set.spawn(async move {
+                    let _permit = sem_c.acquire_owned().await.ok();
+                    let bytes = client_c
+                        .download_media_with_keys(&item.mxc, item.encrypted, false, item.keys.as_ref())
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    tokio::fs::write(&dest, bytes)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    Ok::<(), String>(())
+                });
+            }
+
+            let mut saved = 0usize;
+            let mut failed = 0usize;
+            while let Some(joined) = set.join_next().await {
+                match joined {
+                    Ok(Ok(())) => saved += 1,
+                    _ => failed += 1,
+                }
+            }
+
+            let folder_label = dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .unwrap_or_else(|| dir.display().to_string());
+            let msg = if saved == 0 {
+                "Download failed — could not save items".to_owned()
+            } else if failed > 0 {
+                format!("Saved {saved} of {total} items to {folder_label} ({failed} failed)")
+            } else if saved == 1 {
+                format!("Saved 1 item to {folder_label}")
+            } else {
+                format!("Saved {saved} items to {folder_label}")
+            };
+            handle.update(move |st, tx| st.set_toast_tx(msg, tx));
+        }
         UiAction::OpenMediaExternally {
             mxc,
             encrypted,
@@ -419,6 +487,88 @@ fn infer_video_extension(filename: &str, mimetype: Option<&str>) -> &'static str
         "video/ogg" => "ogv",
         "video/3gpp" => "3gp",
         _ => "mp4",
+    }
+}
+
+/// Sanitizes an untrusted attachment filename and appends `-2`, `-3`, … when a collision
+/// already exists in `used_names` or on disk inside `dir`.
+fn unique_dest_path(
+    dir: &std::path::Path,
+    raw_name: &str,
+    idx: usize,
+    used_names: &mut std::collections::HashSet<String>,
+) -> std::path::PathBuf {
+    let base = std::path::Path::new(raw_name)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c == '/' || c == '\\' || c == '\0' || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim().trim_start_matches('.');
+    let safe = if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        format!("attachment-{}.bin", idx + 1)
+    } else {
+        cleaned.to_owned()
+    };
+
+    let (stem, ext) = match safe.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() && !e.is_empty() => (s.to_owned(), Some(e.to_owned())),
+        _ => (safe.clone(), None),
+    };
+
+    let mut suffix = 1usize;
+    loop {
+        let candidate = if suffix == 1 {
+            safe.clone()
+        } else if let Some(ref e) = ext {
+            format!("{stem}-{suffix}.{e}")
+        } else {
+            format!("{stem}-{suffix}")
+        };
+        let key = candidate.to_ascii_lowercase();
+        let path = dir.join(&candidate);
+        if !used_names.contains(&key) && !path.exists() {
+            used_names.insert(key);
+            return path;
+        }
+        suffix += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unique_dest_path;
+    use std::collections::HashSet;
+
+    #[test]
+    fn unique_dest_path_sanitizes_and_deduplicates_collisions() {
+        let dir = std::env::temp_dir().join(format!(
+            "runechat-dl-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut used = HashSet::new();
+        let p1 = unique_dest_path(&dir, "../../image.jpg", 0, &mut used);
+        let p2 = unique_dest_path(&dir, "image.jpg", 1, &mut used);
+        let p3 = unique_dest_path(&dir, "IMAGE.JPG", 2, &mut used);
+        let p4 = unique_dest_path(&dir, "..", 3, &mut used);
+
+        assert_eq!(p1.file_name().unwrap(), "image.jpg");
+        assert_eq!(p2.file_name().unwrap(), "image-2.jpg");
+        assert_eq!(p3.file_name().unwrap(), "IMAGE-3.JPG");
+        assert_eq!(p4.file_name().unwrap(), "attachment-4.bin");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

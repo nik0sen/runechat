@@ -1718,13 +1718,15 @@ fn multi_message_selection_range_forward_and_escape_lifecycle() {
     // Delete button MUST be hidden because $m1 belongs to @bob:srv
     assert!(!rt.elements().iter().any(|e| e.key.as_deref() == Some("selection-delete-btn") && !e.exiting));
 
-    // Range-select through $m4: selects $m1 + MediaAlbum($img1,$img2) + $m4 = 3 rows, 4 events
+    // Range-select through $m4: selects $m1 + MediaAlbum($img1,$img2) + $m4 = 3 rows, 4 events, 2 media items
     rt.update(|s, tx| s.select_message_range("!src:srv", "$m4", tx));
     rt.frame(0.3);
     let stats = rt.state.selected_messages_stats("!src:srv");
     assert_eq!(stats.row_count, 3);
     assert_eq!(stats.event_count, 4);
+    assert_eq!(stats.media_count, 2);
     assert!(!stats.all_own);
+    assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("selection-download-btn")));
 
     // Click Forward -> opens ForwardMessages modal with all 4 event IDs in chronological order
     rt.click("selection-forward-btn");

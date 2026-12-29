@@ -15,7 +15,7 @@ pub use media::sanitize_jpeg_empty_dht;
 pub use persistence::*;
 pub use selection::{
     ForwardTargetRoom, SelectedMessagesStats, build_forward_summary_for_rows,
-    is_message_selectable,
+    collect_bundle_download_items, is_message_selectable,
 };
 
 use std::cell::RefCell;

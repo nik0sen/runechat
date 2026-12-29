@@ -123,7 +123,7 @@ pub fn build_quick_switcher(s: &UiState, pal: &Palette, kit: &Kit) -> El {
                     st.sidebar_collapsed = false;
                     st.chat.bump();
                     st.queue_visible_media();
-                    tx.focus("composer-input", false);
+                    tx.focus(st.composer_input_key(), false);
                 } else {
                     st.select_room(&rid, tx);
                 }

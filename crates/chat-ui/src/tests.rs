@@ -136,12 +136,18 @@ fn renders_room_info_settings_new_chat_and_whatsapp_bot_bar() {
     let mut rt = Runtime::new(st, view, (1280.0, 820.0), env);
     rt.frame(0.0);
 
+    // Plain Ctrl+I is freed for Italic formatting inside composers; Room Info uses Ctrl+Shift+I.
     let ctrl_i = KeyEvent {
         key: Key::Command('i'),
         mods: Mods { ctrl: true, ..Default::default() },
     };
+    let ctrl_shift_i = KeyEvent {
+        key: Key::Command('i'),
+        mods: Mods { ctrl: true, shift: true, ..Default::default() },
+    };
     rt.update(|st, tx| {
-        assert!(handle_key_capture(st, &ctrl_i, tx));
+        assert!(!handle_key_capture(st, &ctrl_i, tx));
+        assert!(handle_key_capture(st, &ctrl_shift_i, tx));
     });
     rt.frame(1.0 / 60.0);
     let keys: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();

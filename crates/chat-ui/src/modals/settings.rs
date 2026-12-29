@@ -446,7 +446,7 @@ pub(super) fn build_settings(
                         .radius(pal.radii.card)
                         .fill(pal.bg_mid)
                         .child(text("KEYBOARD SHORTCUTS").font(TYPE_BADGE).color(pal.accent))
-                        .child(text("Ctrl+K Quick Switcher · Ctrl+F Search · Ctrl+G GIFs · Ctrl+I Room Info · Ctrl+N New Chat · Ctrl+, Settings · Ctrl+B Sidebar · Ctrl+Alt+B Spaces Rail · Ctrl+Shift+B Float Bubble · Ctrl+Shift+M Mute · Alt+↑/↓ Switch Room · Alt+Shift+↑/↓ Next Unread · ↑ Edit Last").font(TYPE_SUB).color(pal.fg_muted).w_full().min_w(0.0).wrap()),
+                        .child(text("Ctrl+K Quick Switcher · Ctrl+F Search · Ctrl+G GIFs · Ctrl+Shift+I Room Info · Ctrl+N New Chat · Ctrl+, Settings · Ctrl+\\ Sidebar · Ctrl+Alt+B Spaces Rail · Ctrl+Shift+B Float Bubble · Ctrl+Shift+M Mute · Ctrl+Shift+E Focus Composer · Ctrl+Shift+P Preview · Ctrl+B/I/E Format · Alt+↑/↓ Switch Room · Alt+Shift+↑/↓ Next Unread · ↑ Edit Last").font(TYPE_SUB).color(pal.fg_muted).w_full().min_w(0.0).wrap()),
                 );
             card = card.child(prefs_list.scroll_bar(kit));
         }

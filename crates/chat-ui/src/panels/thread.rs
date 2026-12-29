@@ -6,8 +6,8 @@ use super::drawer_header;
 use std::rc::Rc;
 
 use rune::{
-    Color, El, ScrollFade, ScrollSpec, Tx, auto_grow, col, el, memo, row,
-    text, text_input,
+    ClipboardContent, Color, El, KeyEvent, ScrollFade, ScrollSpec, Tx, auto_grow, col, el, memo,
+    row, text, text_input,
 };
 use rune_kit::{Kit, ScrollBar, Spinner};
 
@@ -101,7 +101,8 @@ pub fn build_thread_panel(s: &UiState, pal: &Palette, kit: &Rc<Kit>) -> El {
         }));
     }
 
-    let field = text_input(&s.thread_composer_edit, TYPE_BODY)
+    let thread_spans = s.thread_markdown_spans(pal);
+    let mut field = text_input(&s.thread_composer_edit, TYPE_BODY)
         .key("thread-composer")
         .label("Thread reply composer")
         .w_full()
@@ -111,9 +112,27 @@ pub fn build_thread_panel(s: &UiState, pal: &Palette, kit: &Rc<Kit>) -> El {
         .caret(pal.accent, pal.tint(pal.accent, 0.25))
         .spellcheck(true)
         .on_edit(|st: &mut UiState| &mut st.thread_composer_edit)
+        .on_input_key(|st: &mut UiState, ev: &KeyEvent, tx: &mut Tx| {
+            crate::composer::handle_thread_composer_key(st, ev, tx)
+        })
+        .on_input_paste(
+            |st: &mut UiState, content: &ClipboardContent, _tx: &mut Tx| {
+                !content.text().is_empty()
+                    && crate::composer::try_paste_url_over_selection(
+                        &mut st.thread_composer_edit,
+                        content.text(),
+                    )
+            },
+        )
         .on_submit(|st: &mut UiState, tx: &mut Tx| {
             st.send_thread_message(tx);
         });
+    if !thread_spans.spans.is_empty() {
+        field = field.spans_shared(thread_spans.spans);
+    }
+    if !thread_spans.strikes.is_empty() {
+        field = field.strikes(thread_spans.strikes.iter().copied());
+    }
 
     let can_send_thread = !s.thread_composer_edit.text.trim().is_empty();
     let composer = el()

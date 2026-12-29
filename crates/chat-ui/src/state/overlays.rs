@@ -197,7 +197,7 @@ impl UiState {
             self.clear_gif_previews();
         }
         if self.msg_selection.is_none() {
-            tx.focus("composer-input", false);
+            tx.focus(self.composer_input_key(), false);
         }
     }
 
@@ -330,7 +330,7 @@ impl UiState {
         });
         tx.scroll_to_bottom("chat-scroll");
         if self.msg_selection.is_none() {
-            tx.focus("composer-input", false);
+            tx.focus(self.composer_input_key(), false);
         }
     }
 
@@ -436,7 +436,7 @@ impl UiState {
     pub fn close_quick_switcher(&mut self, tx: &mut Tx) {
         self.chat.switcher.open = false;
         if self.msg_selection.is_none() {
-            tx.focus("composer-input", false);
+            tx.focus(self.composer_input_key(), false);
         }
     }
 
@@ -451,7 +451,7 @@ impl UiState {
                 self.sidebar_collapsed = false;
                 self.chat.bump();
                 self.queue_visible_media();
-                tx.focus("composer-input", false);
+                tx.focus(self.composer_input_key(), false);
             } else {
                 self.select_room(&rid, tx);
             }
@@ -544,7 +544,7 @@ impl UiState {
         self.lightbox = None;
         self.lightbox_zoom.reset();
         if self.msg_selection.is_none() {
-            tx.focus("composer-input", false);
+            tx.focus(self.composer_input_key(), false);
         }
     }
 

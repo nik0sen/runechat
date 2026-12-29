@@ -41,7 +41,7 @@ fn is_plain_fast_text(s: &str) -> bool {
 }
 
 
-pub(super) fn build_markdown_block(
+pub(crate) fn build_markdown_block(
     s: &UiState,
     key_prefix: &str,
     md: &str,

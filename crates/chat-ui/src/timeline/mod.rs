@@ -11,6 +11,7 @@ mod video;
 #[cfg(test)]
 pub(crate) use audio::resolve_waveform_bars;
 pub(crate) use cards::{file_type_icon, friendly_file_type};
+pub(crate) use media::build_markdown_block;
 pub use row::build_message_row;
 
 use self::header::{HeaderDensity, build_room_header};
@@ -211,7 +212,7 @@ pub(crate) fn message_row_memo_key(
     }
 }
 
-pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) -> El {
+pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32, win_h: f32) -> El {
     let Some(room) = s.chat.selected_room() else {
         let (headline, detail, detail_color) = if s.chat.rooms.is_empty() {
             if s.chat.sync_status.kind == "erroring"
@@ -553,7 +554,7 @@ pub fn build_chat_pane(s: &UiState, pal: &Palette, kit: &Rc<Kit>, win_w: f32) ->
         );
     }
 
-    let composer = crate::composer::build_composer(s, room, pal, kit);
+    let composer = crate::composer::build_composer(s, room, pal, kit, win_h);
 
     let sync_banner = build_sync_status_banner(s, pal);
 

@@ -13,10 +13,13 @@ use crate::theme::{
 };
 
 
+use super::editing::clamp_char_boundary;
+
 #[derive(Clone)]
 struct AutocompleteCandidate {
-    /// If `Some(prefix)`, replaces the trailing token starting with `prefix`; otherwise replaces full composer text.
-    replace_prefix: Option<char>,
+    /// Byte span in `composer_edit.text` to replace (`None` = replace whole buffer).
+    replace_range: Option<(usize, usize)>,
+    is_mention: bool,
     replacement: String,
     primary: String,
     secondary: String,
@@ -41,15 +44,16 @@ fn resolve_autocomplete(s: &UiState, room: &RoomState) -> Option<AutocompleteSta
         return None;
     }
 
-    // 1. Slash commands when text starts with `/` (single token)
-    if txt.starts_with('/') && !txt.contains(' ') {
+    // 1. Slash commands when text starts with `/` (single token on line 0)
+    if txt.starts_with('/') && !txt.contains(char::is_whitespace) {
         let q = txt.to_ascii_lowercase();
         let items: Vec<AutocompleteCandidate> = SLASH_COMMANDS
             .iter()
             .filter(|(cmd, _, _)| cmd.starts_with(&q))
             .take(6)
             .map(|&(insert, syntax, desc)| AutocompleteCandidate {
-                replace_prefix: None,
+                replace_range: None,
+                is_mention: false,
                 replacement: insert.to_owned(),
                 primary: syntax.to_owned(),
                 secondary: desc.to_owned(),
@@ -76,7 +80,8 @@ fn resolve_autocomplete(s: &UiState, room: &RoomState) -> Option<AutocompleteSta
             .filter(|(cmd, _, _)| cmd.starts_with(&q) || q == "!wa")
             .take(6)
             .map(|&(insert, syntax, desc)| AutocompleteCandidate {
-                replace_prefix: None,
+                replace_range: None,
+                is_mention: false,
                 replacement: insert.to_owned(),
                 primary: syntax.to_owned(),
                 secondary: desc.to_owned(),
@@ -95,10 +100,17 @@ fn resolve_autocomplete(s: &UiState, room: &RoomState) -> Option<AutocompleteSta
         }
     }
 
-    let last_word = txt.rsplit(|c: char| c.is_whitespace()).next().unwrap_or("");
+    // Caret-aware active token: inspect the word immediately preceding the caret
+    // so editing earlier paragraphs in a multi-line draft still triggers completions!
+    let caret = clamp_char_boundary(txt, s.composer_edit.focus.min(txt.len()));
+    let before_caret = &txt[..caret];
+    let token_start = before_caret
+        .rfind(char::is_whitespace)
+        .map_or(0, |ws| ws + before_caret[ws..].chars().next().map_or(1, char::len_utf8));
+    let active_word = &txt[token_start..caret];
 
     // 3. `@mention` completion (filters BEFORE sorting to stay O(M) fast on huge rooms!)
-    if let Some(query) = last_word.strip_prefix('@') {
+    if let Some(query) = active_word.strip_prefix('@') {
         let q = query.to_ascii_lowercase();
         let mut matched: Vec<(&String, String, Option<String>, i64)> = room
             .members
@@ -134,7 +146,8 @@ fn resolve_autocomplete(s: &UiState, room: &RoomState) -> Option<AutocompleteSta
             let mut items = Vec::with_capacity(matched.len() + usize::from(include_room));
             if include_room {
                 items.push(AutocompleteCandidate {
-                    replace_prefix: Some('@'),
+                    replace_range: Some((token_start, caret)),
+                    is_mention: true,
                     replacement: "@room ".to_owned(),
                     primary: "@room".to_owned(),
                     secondary: "Notify everyone in room".to_owned(),
@@ -146,7 +159,8 @@ fn resolve_autocomplete(s: &UiState, room: &RoomState) -> Option<AutocompleteSta
             }
             for (uid, dn, av, _) in matched {
                 items.push(AutocompleteCandidate {
-                    replace_prefix: Some('@'),
+                    replace_range: Some((token_start, caret)),
+                    is_mention: true,
                     replacement: format!("@{dn} "),
                     primary: dn,
                     secondary: uid.clone(),
@@ -165,7 +179,7 @@ fn resolve_autocomplete(s: &UiState, room: &RoomState) -> Option<AutocompleteSta
     }
 
     // 4. `:emoji` shortcode completion (backed by the full smart bilingual + frecency catalog!)
-    if let Some(query) = last_word.strip_prefix(':')
+    if let Some(query) = active_word.strip_prefix(':')
         && query.len() >= 2
         && !query.contains(':')
     {
@@ -176,7 +190,8 @@ fn resolve_autocomplete(s: &UiState, room: &RoomState) -> Option<AutocompleteSta
                 .map(|entry| {
                     let glyph = crate::modals::emoji_catalog::apply_skin_tone(entry, tone);
                     AutocompleteCandidate {
-                        replace_prefix: Some(':'),
+                        replace_range: Some((token_start, caret)),
+                        is_mention: false,
                         replacement: format!("{glyph} "),
                         primary: format!(":{}:", entry.shortcode),
                         secondary: entry.name.to_owned(),
@@ -203,23 +218,47 @@ fn apply_autocomplete_candidate(st: &mut UiState, cand: &AutocompleteCandidate, 
     if let Some(em) = cand.emoji_glyph {
         st.record_emoji_use(em);
     }
-    if let Some(prefix) = cand.replace_prefix {
-        st.replace_composer_last_token(prefix, &cand.replacement, tx);
+    if let Some((start, end)) = cand.replace_range {
+        let txt = st.composer_edit.text.clone();
+        let s_idx = clamp_char_boundary(&txt, start);
+        let e_idx = clamp_char_boundary(&txt, end).max(s_idx);
+        let mut next = String::with_capacity(txt.len() + cand.replacement.len());
+        next.push_str(&txt[..s_idx]);
+        next.push_str(&cand.replacement);
+        next.push_str(&txt[e_idx..]);
+        let caret_pos = s_idx + cand.replacement.len();
+        st.composer_edit.replace_text_recorded(next);
+        st.composer_edit.anchor = caret_pos;
+        st.composer_edit.focus = caret_pos;
+        st.autocomplete_idx = 0;
+        st.autocomplete_dismissed_text = None;
+        tx.focus(st.composer_input_key(), false);
     } else {
         let len = cand.replacement.len();
-        st.composer_edit.replace_text(cand.replacement.clone());
+        st.composer_edit
+            .replace_text_recorded(cand.replacement.clone());
         st.composer_edit.anchor = len;
         st.composer_edit.focus = len;
         st.autocomplete_idx = 0;
         st.autocomplete_dismissed_text = None;
-        tx.focus("composer-input", false);
+        tx.focus(st.composer_input_key(), false);
     }
 }
 
 pub fn dismiss_autocomplete_if_open(s: &mut UiState) -> bool {
+    if s.voice_rec.active
+        || s.voice_rec.encoding
+        || (s.focus_composer.open
+            && s.focus_composer.mode == super::FocusComposerMode::Preview)
+    {
+        return false;
+    }
     let Some(room) = s.chat.selected_room() else {
         return false;
     };
+    if s.is_selecting_room(&room.meta.room_id) {
+        return false;
+    }
     if resolve_autocomplete(s, room).is_some() {
         s.autocomplete_dismissed_text = Some(s.composer_edit.text.clone());
         s.autocomplete_idx = 0;
@@ -280,13 +319,15 @@ pub(super) fn handle_autocomplete_key(st: &mut UiState, ev: &KeyEvent, tx: &mut 
                 st.autocomplete_idx = (st.autocomplete_idx + 1) % n;
                 return true;
             }
-            Key::Tab | Key::Enter if !ev.mods.shift => {
+            Key::Tab | Key::Enter
+                if !ev.mods.shift && !ev.mods.ctrl && !ev.mods.cmd && !ev.mods.alt =>
+            {
                 let idx = st.autocomplete_idx.min(n - 1);
                 let cand = ac.items[idx].clone();
                 // Allow Enter to submit exact zero-arg commands (`/shrug`, `!wa help`, etc.)
                 // instead of trapping the user in an infinite autocomplete loop.
                 if ev.key == Key::Enter
-                    && cand.replace_prefix.is_none()
+                    && cand.replace_range.is_none()
                     && st.composer_edit.text.trim() == cand.replacement.trim()
                 {
                     st.autocomplete_dismissed_text = Some(st.composer_edit.text.clone());
@@ -385,7 +426,7 @@ pub(super) fn build_autocomplete_popup(s: &UiState, room: &RoomState, pal: &Pale
             pal.orange
         } else if ac.accent_green {
             pal.green
-        } else if cand.replace_prefix == Some('@') {
+        } else if cand.is_mention {
             pal.fg
         } else {
             pal.accent
@@ -411,7 +452,7 @@ pub(super) fn build_autocomplete_popup(s: &UiState, room: &RoomState, pal: &Pale
                     Color::TRANSPARENT
                 },
             );
-        if cand.replace_prefix == Some('@') && !cand.is_room_ping {
+        if cand.is_mention && !cand.is_room_ping {
             r = r.child(build_avatar(
                 s,
                 cand.avatar_mxc.as_deref(),
@@ -424,7 +465,7 @@ pub(super) fn build_autocomplete_popup(s: &UiState, room: &RoomState, pal: &Pale
         r = r
             .child(
                 text(&cand.primary)
-                    .font(if cand.replace_prefix == Some('@') && !cand.is_room_ping {
+                    .font(if cand.is_mention && !cand.is_room_ping {
                         TYPE_BODY
                     } else {
                         TYPE_META
@@ -433,7 +474,7 @@ pub(super) fn build_autocomplete_popup(s: &UiState, room: &RoomState, pal: &Pale
             )
             .child(
                 text(&cand.secondary)
-                    .font(if cand.replace_prefix == Some('@') && !cand.is_room_ping {
+                    .font(if cand.is_mention && !cand.is_room_ping {
                         TYPE_BADGE
                     } else {
                         TYPE_SUB

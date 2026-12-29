@@ -9,8 +9,106 @@ use gomuks_client::Mentions;
 use rune::Tx;
 
 use super::{ActiveModal, UiAction, UiState};
+use crate::composer::editing::{
+    LinePrefixKind, clamp_char_boundary, insert_link_edit, toggle_line_prefix_edit,
+    toggle_wrap_edit,
+};
+use crate::composer::FocusComposerMode;
 
 impl UiState {
+    /// Returns the Rune focus key of whichever composer input is currently active.
+    pub fn composer_input_key(&self) -> &'static str {
+        if self.focus_composer.open {
+            "focus-composer-input"
+        } else {
+            "composer-input"
+        }
+    }
+
+    pub fn open_focus_composer(&mut self, tx: &mut Tx) {
+        if self.chat.selected_room_id.is_none()
+            || self.msg_selection.is_some()
+            || self.voice_rec.active
+            || self.voice_rec.encoding
+            || self.active_modal.is_some()
+            || self.chat.switcher.open
+            || self.lightbox.is_some()
+            || self.video_lightbox.is_some()
+        {
+            return;
+        }
+        self.focus_composer.open = true;
+        self.composer_edit.set_return_inserts_newline(true);
+        if self.focus_composer.mode == FocusComposerMode::Preview {
+            self.focus_composer.mode = FocusComposerMode::Split;
+        }
+        tx.focus("focus-composer-input", false);
+    }
+
+    pub fn close_focus_composer(&mut self, tx: &mut Tx) -> bool {
+        if !self.focus_composer.open {
+            return false;
+        }
+        self.focus_composer.open = false;
+        self.composer_edit.set_return_inserts_newline(false);
+        if self.msg_selection.is_none() {
+            tx.focus("composer-input", false);
+        }
+        true
+    }
+
+    pub fn toggle_focus_composer(&mut self, tx: &mut Tx) {
+        if self.active_modal.is_some()
+            || self.chat.switcher.open
+            || self.lightbox.is_some()
+            || self.video_lightbox.is_some()
+        {
+            return;
+        }
+        if self.focus_composer.open {
+            self.close_focus_composer(tx);
+        } else {
+            self.open_focus_composer(tx);
+        }
+    }
+
+    pub fn set_focus_composer_mode(&mut self, mode: FocusComposerMode, tx: &mut Tx) {
+        self.focus_composer.mode = mode;
+        if mode != FocusComposerMode::Preview {
+            tx.focus("focus-composer-input", false);
+        }
+    }
+
+    pub fn cycle_focus_composer_preview(&mut self, tx: &mut Tx) {
+        let narrow = self.window_width > 0.0 && self.window_width < 760.0;
+        let next = if narrow {
+            match self.focus_composer.mode {
+                FocusComposerMode::Preview => FocusComposerMode::Write,
+                FocusComposerMode::Write | FocusComposerMode::Split => FocusComposerMode::Preview,
+            }
+        } else {
+            self.focus_composer.mode.toggle_preview()
+        };
+        self.set_focus_composer_mode(next, tx);
+    }
+
+    pub fn toggle_composer_wrap(&mut self, prefix: &str, suffix: &str, tx: &mut Tx) {
+        toggle_wrap_edit(&mut self.composer_edit, prefix, suffix);
+        self.notify_typing_activity();
+        tx.focus(self.composer_input_key(), false);
+    }
+
+    pub fn toggle_composer_line_prefix(&mut self, kind: LinePrefixKind, tx: &mut Tx) {
+        toggle_line_prefix_edit(&mut self.composer_edit, kind);
+        self.notify_typing_activity();
+        tx.focus(self.composer_input_key(), false);
+    }
+
+    pub fn insert_composer_link(&mut self, url: Option<&str>, tx: &mut Tx) {
+        insert_link_edit(&mut self.composer_edit, url);
+        self.notify_typing_activity();
+        tx.focus(self.composer_input_key(), false);
+    }
     /// Sends composer text/attachments OR executes Element slash commands (`/topic`, `/invite`, `/kick`, `/ban`, `/join`, `/leave`, `/poll`, `/nick`, `/roomname`, `/spoiler`, etc.).
     pub fn send_current_message(&mut self, tx: &mut Tx) {
         let Some(room_id) = self.chat.selected_room_id.clone() else {
@@ -31,7 +129,13 @@ impl UiState {
             && self.try_execute_slash_command(&room_id, &text, tx)
         {
             self.composer_edit.replace_text(String::new());
+            self.composer_edit.set_return_inserts_newline(false);
+            let was_focus_open = self.focus_composer.open;
+            self.focus_composer.open = false;
             self.chat.drafts.remove(&room_id);
+            if was_focus_open && self.active_modal.is_none() {
+                tx.focus("composer-input", false);
+            }
             return;
         }
 
@@ -47,6 +151,9 @@ impl UiState {
         let mentions = self.extract_mentions(&room_id, &text);
 
         self.composer_edit.replace_text(String::new());
+        self.composer_edit.set_return_inserts_newline(false);
+        let was_focus_open = self.focus_composer.open;
+        self.focus_composer.open = false;
         if self.chat.drafts.remove(&room_id).is_some() {
             self.emit(UiAction::SaveDrafts {
                 drafts: self.chat.drafts.clone(),
@@ -73,6 +180,9 @@ impl UiState {
         tx.scroll_to_bottom("chat-scroll");
         if !has_attachments {
             tx.grow_visible_tail("chat-rows");
+        }
+        if was_focus_open {
+            tx.focus("composer-input", false);
         }
     }
 
@@ -329,10 +439,10 @@ impl UiState {
         s.push_str(snippet);
         s.push_str(&self.composer_edit.text[hi..]);
         let next_pos = lo + snippet.len();
-        self.composer_edit.replace_text(s);
+        self.composer_edit.replace_text_recorded(s);
         self.composer_edit.anchor = next_pos;
         self.composer_edit.focus = next_pos;
-        tx.focus("composer-input", false);
+        tx.focus(self.composer_input_key(), false);
     }
 
     /// Wraps the current composer selection with `prefix`/`suffix`, or inserts `prefix + placeholder + suffix` at caret.
@@ -367,7 +477,7 @@ impl UiState {
         s.push_str(&self.composer_edit.text[hi..]);
         let sel_start = lo + prefix.len();
         let sel_end = sel_start + inner.len();
-        self.composer_edit.replace_text(s);
+        self.composer_edit.replace_text_recorded(s);
         if was_empty {
             self.composer_edit.anchor = sel_start;
             self.composer_edit.focus = sel_end;
@@ -375,39 +485,7 @@ impl UiState {
             self.composer_edit.anchor = sel_end + suffix.len();
             self.composer_edit.focus = sel_end + suffix.len();
         }
-        tx.focus("composer-input", false);
-    }
-
-    pub fn replace_composer_last_token(&mut self, prefix: char, replacement: &str, tx: &mut Tx) {
-        let text = self.composer_edit.text.clone();
-        // Replace trailing whitespace-delimited token starting with `prefix` (or full command if prefix == '/')
-        let token_start = if prefix == '/' && text.starts_with('/') {
-            Some(0)
-        } else {
-            let trimmed_end = text.trim_end_matches(|c: char| !c.is_whitespace());
-            let start = trimmed_end.len();
-            if text[start..].starts_with(prefix) {
-                Some(start)
-            } else {
-                text.rfind(prefix)
-            }
-        };
-        let next = if let Some(pos) = token_start {
-            let mut n = text[..pos].to_owned();
-            n.push_str(replacement);
-            n
-        } else {
-            let mut n = text;
-            n.push_str(replacement);
-            n
-        };
-        let end_pos = next.len();
-        self.composer_edit.replace_text(next);
-        self.composer_edit.anchor = end_pos;
-        self.composer_edit.focus = end_pos;
-        self.autocomplete_idx = 0;
-        self.autocomplete_dismissed_text = None;
-        tx.focus("composer-input", false);
+        tx.focus(self.composer_input_key(), false);
     }
 
     pub fn start_reply(
@@ -422,7 +500,7 @@ impl UiState {
             sender_name,
             preview,
         };
-        tx.focus("composer-input", false);
+        tx.focus(self.composer_input_key(), false);
     }
 
     pub fn start_edit(&mut self, event_id: String, current_text: String, tx: &mut Tx) {
@@ -433,7 +511,7 @@ impl UiState {
             original_preview: preview,
         };
         self.composer_edit.replace_text(current_text);
-        tx.focus("composer-input", false);
+        tx.focus(self.composer_input_key(), false);
     }
 
     pub fn start_edit_last_own_message(&mut self, tx: &mut Tx) -> bool {
@@ -616,12 +694,4 @@ impl UiState {
         }
         self.staged_thumbs.clear();
     }
-}
-
-fn clamp_char_boundary(s: &str, mut idx: usize) -> usize {
-    idx = idx.min(s.len());
-    while idx > 0 && !s.is_char_boundary(idx) {
-        idx -= 1;
-    }
-    idx
 }

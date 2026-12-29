@@ -143,9 +143,11 @@ impl UiState {
                 self.mark_room_read(room_id, Some(tx));
                 tx.scroll_to_bottom("chat-scroll");
             }
-            tx.focus("composer-input", false);
+            tx.focus(self.composer_input_key(), false);
             return;
         }
+        self.focus_composer.open = false;
+        self.composer_edit.set_return_inserts_newline(false);
         // Save current room's text draft AND staged attachments (prevents cross-room leaks!)
         let mut drafts_changed = false;
         if let Some(prev_id) = self.chat.selected_room_id.clone() {

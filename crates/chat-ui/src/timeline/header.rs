@@ -190,7 +190,7 @@ pub(super) fn build_room_header(
                 },
             )
             .help("Toggle Sidebar")
-            .help_keys(["Ctrl", "B"]),
+            .help_keys(["Ctrl", "\\"]),
         )
         .child(build_avatar(
             s,
@@ -281,7 +281,7 @@ pub(super) fn build_room_header(
                     },
                 )
                 .help("Room Info & Media")
-                .help_keys(["Ctrl", "I"]),
+                .help_keys(["Ctrl", "Shift", "I"]),
             );
     }
 

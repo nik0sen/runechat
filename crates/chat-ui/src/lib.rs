@@ -24,6 +24,7 @@ pub use bubbles::{
     build_card_overlay_spec, build_rail_overlay_spec, load_bubble_settings,
     save_bubble_settings_sync,
 };
+pub use composer::{FocusComposerMode, FocusComposerState};
 pub use state::{
     ActionSink, ActiveModal, AudioPlaybackUi, DRAWER_WIDTH, DownloadMediaItem, EmojiPickerTarget,
     ForwardSummary, GIF_DEBOUNCE_WAKE, GifItem, GifPickerState, GifTab, HIGHLIGHT_WAKE, InlineVideoPlayer,
@@ -64,9 +65,23 @@ pub fn handle_key_capture(s: &mut UiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         }
     }
 
+    // Allow Ctrl+Enter to send from Focus Composer Preview mode (when no editor input is mounted)
+    if ev.key == Key::Enter
+        && (ev.mods.ctrl || ev.mods.cmd)
+        && s.focus_composer.open
+        && s.focus_composer.mode == FocusComposerMode::Preview
+        && s.active_modal.is_none()
+        && !s.chat.switcher.open
+        && s.lightbox.is_none()
+        && s.video_lightbox.is_none()
+    {
+        s.send_current_message(tx);
+        return true;
+    }
+
     if let Some(ch) = cmd_char(ev) {
         match ch {
-            'k' => {
+            'k' if !ev.mods.shift && !ev.mods.alt => {
                 if s.chat.switcher.open {
                     s.close_quick_switcher(tx);
                 } else {
@@ -74,7 +89,10 @@ pub fn handle_key_capture(s: &mut UiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 }
                 return true;
             }
-            'f' => {
+            'f' if !ev.mods.shift && !ev.mods.alt => {
+                if s.focus_composer.open {
+                    s.close_focus_composer(tx);
+                }
                 if s.right_drawer == RightDrawerTab::Search {
                     s.close_search();
                 } else {
@@ -82,7 +100,7 @@ pub fn handle_key_capture(s: &mut UiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 }
                 return true;
             }
-            'g' => {
+            'g' if !ev.mods.shift && !ev.mods.alt => {
                 if matches!(s.active_modal, Some(ActiveModal::GifPicker)) {
                     s.close_active_modal(tx);
                 } else {
@@ -90,16 +108,31 @@ pub fn handle_key_capture(s: &mut UiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 }
                 return true;
             }
-            'i' => {
+            'i' if ev.mods.shift && !ev.mods.alt => {
+                if s.focus_composer.open {
+                    s.close_focus_composer(tx);
+                }
                 s.toggle_room_info(RoomInfoSection::Overview);
                 return true;
             }
-            'n' => {
+            'e' if ev.mods.shift && !ev.mods.alt => {
+                s.toggle_focus_composer(tx);
+                return true;
+            }
+            'p' if ev.mods.shift && !ev.mods.alt && s.focus_composer.open => {
+                s.cycle_focus_composer_preview(tx);
+                return true;
+            }
+            'n' if !ev.mods.shift && !ev.mods.alt => {
                 s.open_new_chat(NewChatTab::DirectMessage, tx);
                 return true;
             }
-            ',' => {
+            ',' if !ev.mods.shift && !ev.mods.alt => {
                 s.open_settings();
+                return true;
+            }
+            '\\' if !ev.mods.shift && !ev.mods.alt => {
+                s.sidebar_collapsed = !s.sidebar_collapsed;
                 return true;
             }
             'b' if ev.mods.shift => {
@@ -110,10 +143,6 @@ pub fn handle_key_capture(s: &mut UiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             'b' if ev.mods.alt => {
                 s.toggle_spaces_rail(Some(tx));
-                return true;
-            }
-            'b' => {
-                s.sidebar_collapsed = !s.sidebar_collapsed;
                 return true;
             }
             'm' if ev.mods.shift => {
@@ -127,7 +156,7 @@ pub fn handle_key_capture(s: &mut UiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
                 }
                 return true;
             }
-            'q' => {
+            'q' if !ev.mods.shift && !ev.mods.alt => {
                 tx.quit();
                 return true;
             }
@@ -188,6 +217,9 @@ pub fn handle_key_capture(s: &mut UiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
         if composer::dismiss_autocomplete_if_open(s) {
             return true;
         }
+        if s.close_focus_composer(tx) {
+            return true;
+        }
         if s.exit_message_selection(Some(tx)) {
             return true;
         }
@@ -217,7 +249,15 @@ pub fn handle_key_capture(s: &mut UiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Global fallback shortcuts when no text input has focus.
 pub fn handle_global_key(s: &mut UiState, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.mods.ctrl || ev.mods.cmd || ev.mods.alt {
+    if ev.mods.ctrl
+        || ev.mods.cmd
+        || ev.mods.alt
+        || s.focus_composer.open
+        || s.active_modal.is_some()
+        || s.chat.switcher.open
+        || s.lightbox.is_some()
+        || s.video_lightbox.is_some()
+    {
         return false;
     }
     if let Key::Text(ref t) = ev.key
@@ -331,7 +371,7 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
             .child(sidebar::build_sidebar_resize_handle(s, &pal, win_w));
     }
 
-    shell = shell.child(timeline::build_chat_pane(s, &pal, &kit, win_w));
+    shell = shell.child(timeline::build_chat_pane(s, &pal, &kit, win_w, win_h));
 
     if win_w == 0.0 || win_w >= 640.0 {
         match s.right_drawer {
@@ -353,6 +393,11 @@ pub fn view(s: &UiState, cx: &mut Cx<UiState>) -> El {
 
     let mut root = el().key("runechat-root").w_full().h_full().child(shell);
 
+    if let Some(focus_sheet) =
+        composer::build_focus_composer_sheet(s, &pal, &kit, win_w, win_h)
+    {
+        root = root.child(focus_sheet);
+    }
     if s.chat.switcher.open {
         root = root.child(panels::build_quick_switcher(s, &pal, &kit));
     }

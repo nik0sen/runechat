@@ -417,6 +417,8 @@ impl UiState {
         tx: &mut Tx,
     ) {
         tx.clear_text_selection();
+        self.focus_composer.open = false;
+        self.composer_edit.set_return_inserts_newline(false);
         let mut row_keys = HashSet::new();
         let mut had_any = false;
         let anchor_row_key = initial_row_key.filter(|rk| {

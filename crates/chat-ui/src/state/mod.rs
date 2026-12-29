@@ -169,6 +169,9 @@ pub struct UiState {
     pub autocomplete_idx: usize,
     pub autocomplete_dismissed_text: Option<String>,
     pub show_format_bar: bool,
+    pub focus_composer: crate::composer::FocusComposerState,
+    composer_md_cache: RefCell<crate::composer::MarkdownSpanCache>,
+    thread_md_cache: RefCell<crate::composer::MarkdownSpanCache>,
     pub scrolled_up: bool,
     pub drop_overlay_active: bool,
     pub lightbox: Option<LightboxState>,
@@ -298,6 +301,9 @@ impl UiState {
             autocomplete_idx: 0,
             autocomplete_dismissed_text: None,
             show_format_bar: false,
+            focus_composer: crate::composer::FocusComposerState::default(),
+            composer_md_cache: RefCell::new(crate::composer::MarkdownSpanCache::default()),
+            thread_md_cache: RefCell::new(crate::composer::MarkdownSpanCache::default()),
             scrolled_up: false,
             drop_overlay_active: false,
             lightbox: None,
@@ -316,6 +322,24 @@ impl UiState {
             bubbles: crate::bubbles::BubbleManager::default(),
             sidebar_cache: RefCell::new(None),
         }
+    }
+
+    pub fn composer_markdown_spans(
+        &self,
+        pal: &Palette,
+    ) -> crate::composer::ComposerMarkdownSpans {
+        self.composer_md_cache
+            .borrow_mut()
+            .get_or_parse(&self.composer_edit.text, self.theme_ver, pal)
+    }
+
+    pub fn thread_markdown_spans(
+        &self,
+        pal: &Palette,
+    ) -> crate::composer::ComposerMarkdownSpans {
+        self.thread_md_cache
+            .borrow_mut()
+            .get_or_parse(&self.thread_composer_edit.text, self.theme_ver, pal)
     }
 
     pub fn start_upload_batch(&mut self, room_id: String, total: usize) -> u64 {

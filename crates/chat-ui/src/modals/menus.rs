@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: LicenseRef-MITNC-1.1
 // Rights-Reserved: TDM reserved under EU 2019/790 Art. 4(3), subject to LICENSE
 
-use super::{action_pill, modal_shell};
+use super::{action_pill, context_menu_shell};
 
 use chat_state::{MessageKind, strip_bridge_suffix};
 use rune::{
     El, FileDialogOptions, ScrollSpec, Tx, col, el, row, text, text_input,
 };
+use rune_kit::{Kit, ScrollBar};
 
 use crate::icons::{self, menu_divider, menu_row, ui_icon};
 use crate::state::{
@@ -14,10 +15,11 @@ use crate::state::{
     build_forward_summary_for_rows, collect_bundle_download_items, is_message_selectable,
 };
 use crate::theme::{
-    Palette, TYPE_BADGE, TYPE_META, TYPE_SUB,
+    Palette, TYPE_BADGE, TYPE_SUB,
 };
 
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_message_menu(
     s: &UiState,
     room_id: &str,
@@ -25,6 +27,8 @@ pub(super) fn build_message_menu(
     selected_text: Option<&str>,
     target_bundle_item: bool,
     pal: &Palette,
+    kit: &Kit,
+    max_h: f32,
 ) -> El {
     let msg = s
         .chat
@@ -32,7 +36,7 @@ pub(super) fn build_message_menu(
         .get(room_id)
         .and_then(|r| r.projected.iter().find(|m| m.contains_event_id(event_id)));
     let Some(msg) = msg else {
-        return modal_shell("msg-menu-empty", 260.0, "Message", pal);
+        return context_menu_shell("msg-menu-empty", 260.0, max_h, "Message", None, pal);
     };
 
     let is_bundle = matches!(msg.kind, MessageKind::MediaAlbum | MessageKind::FileBundle)
@@ -108,11 +112,13 @@ pub(super) fn build_message_menu(
         "Message Actions".to_owned()
     };
 
-    let shell = modal_shell("msg-menu-modal", 276.0, &modal_title, pal);
+    let shell = context_menu_shell("msg-menu-modal", 276.0, max_h, &modal_title, None, pal);
+    let body_max_h = (max_h - 64.0).max(96.0);
     let mut card = col()
+        .key("msg-menu-scroll")
         .w_full()
-        .max_h(520.0)
-        .gap(3.0)
+        .max_h(body_max_h)
+        .gap(2.0)
         .scroll(ScrollSpec::default());
 
     // Item-specific media actions when right-clicking a photo tile or file row inside a bundle
@@ -404,12 +410,18 @@ pub(super) fn build_message_menu(
         }
     }
 
-    shell.child(card)
+    shell.child(card.scroll_bar(kit))
 }
 
-pub(super) fn build_room_menu(s: &UiState, room_id: &str, pal: &Palette) -> El {
+pub(super) fn build_room_menu(
+    s: &UiState,
+    room_id: &str,
+    pal: &Palette,
+    kit: &Kit,
+    max_h: f32,
+) -> El {
     let Some(room) = s.chat.rooms.get(room_id) else {
-        return modal_shell("room-menu-empty", 260.0, "Chat", pal);
+        return context_menu_shell("room-menu-empty", 260.0, max_h, "Chat", None, pal);
     };
     let room_bridge_acc = s.chat.bridge_account_for_room(room_id);
     let effective_bridge = room
@@ -435,8 +447,6 @@ pub(super) fn build_room_menu(s: &UiState, room_id: &str, pal: &Palette) -> El {
         ("Mute Room", "Unmute Room", "Room Info & Media", "Leave Room…")
     };
 
-    let mut card = modal_shell("room-menu-modal", 272.0, &clean_name, pal);
-
     // Subtle context subtitle (e.g. "WhatsApp · Work · Direct" vs "Group" vs "Matrix Room")
     let kind_label = match effective_bridge {
         Some(b) => {
@@ -460,12 +470,22 @@ pub(super) fn build_room_menu(s: &UiState, room_id: &str, pal: &Palette) -> El {
             }
         }
     };
-    card = card.child(
-        text(kind_label)
-            .font(TYPE_META)
-            .color(pal.fg_muted)
-            .px(10.0),
+
+    let shell = context_menu_shell(
+        "room-menu-modal",
+        272.0,
+        max_h,
+        &clean_name,
+        Some(&kind_label),
+        pal,
     );
+    let body_max_h = (max_h - 84.0).max(96.0);
+    let mut card = col()
+        .key("room-menu-scroll")
+        .w_full()
+        .max_h(body_max_h)
+        .gap(2.0)
+        .scroll(ScrollSpec::default());
 
     // 1. Single mutually exclusive Read / Unread toggle based on current state
     if is_unread {
@@ -639,7 +659,8 @@ pub(super) fn build_room_menu(s: &UiState, room_id: &str, pal: &Palette) -> El {
                 text("FOLDERS")
                     .font(TYPE_BADGE)
                     .color(pal.fg_muted)
-                    .px(10.0),
+                    .px(10.0)
+                    .pt(2.0),
             )
             .child(fld_chips);
     }
@@ -680,19 +701,39 @@ pub(super) fn build_room_menu(s: &UiState, room_id: &str, pal: &Palette) -> El {
             });
         }));
 
-    card
+    shell.child(card.scroll_bar(kit))
 }
 
 
-pub(super) fn build_space_menu(s: &UiState, space_id: &str, pal: &Palette) -> El {
+pub(super) fn build_space_menu(
+    s: &UiState,
+    space_id: &str,
+    pal: &Palette,
+    kit: &Kit,
+    max_h: f32,
+) -> El {
     let Some(sp) = s.chat.rooms.get(space_id) else {
-        return modal_shell("space-menu-empty", 260.0, "Space", pal);
+        return context_menu_shell("space-menu-empty", 260.0, max_h, "Space", None, pal);
     };
     let name = sp.display_name();
     let sid = space_id.to_owned();
     let hidden = s.chat.hidden_spaces.contains(space_id);
 
-    modal_shell("space-menu-modal", 340.0, &format!("Space: {name}"), pal)
+    let shell = context_menu_shell(
+        "space-menu-modal",
+        340.0,
+        max_h,
+        &format!("Space: {name}"),
+        None,
+        pal,
+    );
+    let body_max_h = (max_h - 64.0).max(96.0);
+    let list = col()
+        .key("space-menu-scroll")
+        .w_full()
+        .max_h(body_max_h)
+        .gap(3.0)
+        .scroll(ScrollSpec::default())
         .child(menu_row(&icons::LIST_CHECKS, "Manage Rooms in Space…", false, pal, {
             let sid = sid.clone();
             let name = name.clone();
@@ -726,6 +767,7 @@ pub(super) fn build_space_menu(s: &UiState, space_id: &str, pal: &Palette) -> El
             row()
                 .w_full()
                 .px(6.0)
+                .py(2.0)
                 .gap(6.0)
                 .child(
                     el().grow(1.0)
@@ -783,6 +825,8 @@ pub(super) fn build_space_menu(s: &UiState, space_id: &str, pal: &Palette) -> El
                 room_id: sid.clone(),
                 room_name: name.clone(),
             });
-        }))
+        }));
+
+    shell.child(list.scroll_bar(kit))
 }
 

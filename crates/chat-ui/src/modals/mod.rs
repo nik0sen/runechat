@@ -43,12 +43,25 @@ pub fn build_active_modal(
     win_w: f32,
     win_h: f32,
 ) -> El {
+    let margin = 12.0;
+    let vw = if win_w > 0.0 {
+        win_w
+    } else {
+        s.window_width.max(360.0)
+    };
+    let vh = if win_h > 0.0 { win_h } else { 820.0 };
     let is_context_menu = matches!(
         modal,
         ActiveModal::MessageMenu { .. }
             | ActiveModal::RoomMenu { .. }
             | ActiveModal::SpaceMenu { .. }
     );
+    let (context_pos, context_max_h) = if is_context_menu {
+        context_menu_placement(s, modal, vw, vh, margin)
+    } else {
+        (None, (vh - 2.0 * margin).clamp(160.0, 640.0))
+    };
+
     let card = match modal {
         ActiveModal::EmojiPicker { target } => build_emoji_picker(s, target, pal, kit),
         ActiveModal::GifPicker => build_gif_picker(s, pal, kit),
@@ -64,8 +77,12 @@ pub fn build_active_modal(
             selected_text.as_deref(),
             *target_bundle_item,
             pal,
+            kit,
+            context_max_h,
         ),
-        ActiveModal::RoomMenu { room_id } => build_room_menu(s, room_id, pal),
+        ActiveModal::RoomMenu { room_id } => {
+            build_room_menu(s, room_id, pal, kit, context_max_h)
+        }
         ActiveModal::ForwardMessages {
             from_room_id,
             event_ids,
@@ -100,24 +117,16 @@ pub fn build_active_modal(
         ActiveModal::EditFolderRooms { tag, name } => {
             build_edit_folder_rooms(s, tag, name, pal, kit)
         }
-        ActiveModal::SpaceMenu { space_id } => build_space_menu(s, space_id, pal),
+        ActiveModal::SpaceMenu { space_id } => {
+            build_space_menu(s, space_id, pal, kit, context_max_h)
+        }
         ActiveModal::EditSpaceRooms { space_id, name } => {
             build_edit_space_rooms(s, space_id, name, pal, kit)
         }
     };
 
-    // Anchor right-click context menus near the pointer (clamped dynamically to live viewport)
-    if is_context_menu && let Some([ax, ay]) = s.context_anchor {
-        let vw = if win_w > 0.0 { win_w } else { s.window_width };
-        let vh = if win_h > 0.0 { win_h } else { 820.0 };
-        let menu_w = 290.0;
-        let menu_h = 460.0;
-        let left = ax.clamp(12.0, (vw - menu_w - 12.0).max(12.0));
-        let top = if ay + menu_h > vh - 12.0 {
-            (ay - menu_h).clamp(12.0, (vh - menu_h - 12.0).max(12.0))
-        } else {
-            ay.clamp(12.0, (vh - menu_h - 12.0).max(12.0))
-        };
+    // Anchor right-click context menus near the pointer, clamped to the live viewport
+    if let Some([left, top]) = context_pos {
         return el()
             .key("active-modal-backdrop")
             .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
@@ -146,6 +155,155 @@ pub fn build_active_modal(
         .child(card)
 }
 
+fn estimate_context_menu_size(s: &UiState, modal: &ActiveModal) -> (f32, f32) {
+    match modal {
+        ActiveModal::RoomMenu { .. } => {
+            // Header + subtitle + 9 standard rows + 2 dividers + paddings + safety buffer.
+            let mut h = 408.0;
+            if !s.chat.custom_folders.is_empty() {
+                let chip_rows = s.chat.custom_folders.len().div_ceil(2) as f32;
+                h += 38.0 + chip_rows * 30.0;
+            }
+            (272.0, h)
+        }
+        ActiveModal::MessageMenu {
+            room_id,
+            event_id,
+            selected_text,
+            target_bundle_item,
+        } => {
+            let mut rows = 9usize;
+            let mut dividers = 1usize;
+            if selected_text.as_deref().is_some_and(|t| !t.trim().is_empty()) {
+                rows += 1;
+                dividers += 1;
+            }
+            if let Some(msg) = s
+                .chat
+                .rooms
+                .get(room_id)
+                .and_then(|r| r.projected.iter().find(|m| m.contains_event_id(event_id)))
+            {
+                let is_bundle = matches!(
+                    msg.kind,
+                    chat_state::MessageKind::MediaAlbum | chat_state::MessageKind::FileBundle
+                ) && msg.bundle_items.len() > 1;
+                if *target_bundle_item && is_bundle {
+                    rows += 4;
+                    dividers += 1;
+                } else if is_bundle {
+                    rows += 1;
+                    dividers += 1;
+                }
+                if msg.is_own {
+                    rows += if is_bundle { 3 } else { 2 };
+                    dividers += 1;
+                }
+                if msg.is_edited {
+                    rows += 1;
+                }
+            }
+            let h = 72.0 + rows as f32 * 33.0 + dividers as f32 * 10.0;
+            (276.0, h)
+        }
+        ActiveModal::SpaceMenu { .. } => (340.0, 290.0),
+        _ => (290.0, 460.0),
+    }
+}
+
+/// Computes `(pinned_left_top, max_card_height)` so a right-click context menu
+/// stays strictly inside `[margin, vw - margin] × [margin, vh - margin]`.
+pub(crate) fn context_menu_placement(
+    s: &UiState,
+    modal: &ActiveModal,
+    vw: f32,
+    vh: f32,
+    margin: f32,
+) -> (Option<[f32; 2]>, f32) {
+    let max_viewport_h = (vh - 2.0 * margin).max(160.0);
+    let Some([ax, ay]) = s.context_anchor else {
+        return (None, max_viewport_h);
+    };
+    let (menu_w, est_h) = estimate_context_menu_size(s, modal);
+    let clamped_h = est_h.min(max_viewport_h);
+
+    let left = if ax + menu_w <= vw - margin {
+        ax.max(margin)
+    } else if ax - menu_w >= margin {
+        ax - menu_w
+    } else {
+        (vw - menu_w - margin).max(margin)
+    };
+
+    let top = if ay + clamped_h <= vh - margin {
+        ay.max(margin)
+    } else if ay - clamped_h >= margin {
+        ay - clamped_h
+    } else {
+        (vh - clamped_h - margin).max(margin)
+    };
+
+    let avail_h = (vh - top - margin).clamp(160.0, max_viewport_h);
+    (Some([left, top]), avail_h)
+}
+
+fn context_menu_shell(
+    key: &str,
+    width: f32,
+    max_h: f32,
+    title: &str,
+    subtitle: Option<&str>,
+    pal: &Palette,
+) -> El {
+    let mut header_text = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(2.0)
+        .child(text(title).font(TYPE_TITLE).color(pal.fg).truncate());
+    if let Some(sub) = subtitle {
+        header_text = header_text.child(text(sub).font(TYPE_META).color(pal.fg_muted).truncate());
+    }
+    let header = row()
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .px(4.0)
+        .child(header_text)
+        .child(
+            el().size(26.0, 26.0)
+                .center()
+                .radius(pal.radii.control)
+                .hover_fill(pal.bg_mid)
+                .press_scale(0.92)
+                .motion(motion::SNAP)
+                .help("Close")
+                .on_press(|st: &mut UiState, tx: &mut Tx| st.close_active_modal(tx))
+                .child(ui_icon(&icons::X, 14.0, pal.fg_muted)),
+        );
+    let base = col()
+        .key(key)
+        .w(width)
+        .max_h(max_h)
+        .padding(12.0)
+        .gap(8.0)
+        .backdrop_blur(BackdropBlur::new(16.0).saturate(1.25))
+        .transition(Transition::scale(0.96).combined(Transition::opacity()))
+        .transition_motion(
+            Curve::tween(0.15, Easing::EASE_OUT),
+            Curve::tween(0.10, Easing::EASE_IN),
+        )
+        .on_press(|_: &mut UiState| {})
+        .child(header);
+    glass_panel(base, pal, pal.radii.panel, pal.tint(pal.bg_sidebar, 0.94)).box_shadow(Shadow {
+        x: 0.0,
+        y: 16.0,
+        blur: 40.0,
+        spread: 0.0,
+        color: pal.tint(Color::BLACK, 0.55),
+        inset: false,
+    })
+}
+
 fn modal_shell(key: &str, width: f32, title: &str, pal: &Palette) -> El {
     let base = col()
         .key(key)
@@ -163,9 +321,16 @@ fn modal_shell(key: &str, width: f32, title: &str, pal: &Palette) -> El {
         .child(
             row()
                 .w_full()
+                .gap(8.0)
                 .center_y()
-                .child(text(title).font(TYPE_TITLE).color(pal.fg))
-                .child(spacer())
+                .child(
+                    text(title)
+                        .font(TYPE_TITLE)
+                        .color(pal.fg)
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
                 .child(
                     el().size(28.0, 28.0)
                         .center()
@@ -327,4 +492,177 @@ fn toggle_row(
                         .color(if enabled { pal.green } else { pal.fg_muted }),
                 ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use chat_state::CustomFolder;
+    use gomuks_client::{
+        ClientState, ConnectionStatus, MatrixEvent, RoomMeta, SyncComplete, SyncRoom,
+        TimelineTuple,
+    };
+    use rune::{Env, Runtime};
+    use serde_json::json;
+
+    use crate::state::{ActiveModal, UiState};
+
+    fn state_with_folders_and_room() -> UiState {
+        let mut st = UiState::new("https://example.org");
+        st.chat.set_client_state(ClientState {
+            is_logged_in: true,
+            is_verified: true,
+            user_id: "@alice:example.org".into(),
+            device_id: "DEV1".into(),
+            homeserver_url: "https://example.org".into(),
+            ..Default::default()
+        });
+        st.chat.set_connection(ConnectionStatus::Connected);
+
+        let mut sync = SyncComplete::default();
+        sync.rooms.insert(
+            "!room1:example.org".into(),
+            SyncRoom {
+                meta: Some(RoomMeta {
+                    room_id: "!room1:example.org".into(),
+                    name: Some("Alex Rivera".into()),
+                    dm_user_id: Some("@alex:example.org".into()),
+                    sorting_timestamp: 2000,
+                    ..Default::default()
+                }),
+                timeline: vec![TimelineTuple {
+                    event_rowid: 1,
+                    timeline_rowid: 1,
+                }],
+                events: vec![MatrixEvent {
+                    rowid: 1,
+                    room_id: "!room1:example.org".into(),
+                    event_id: "$ev1".into(),
+                    sender: "@alex:example.org".into(),
+                    event_type: "m.room.message".into(),
+                    timestamp: 2000,
+                    content: json!({ "msgtype": "m.text", "body": "Hello there" }),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        );
+        sync.rooms.insert(
+            "!space1:example.org".into(),
+            SyncRoom {
+                meta: Some(RoomMeta {
+                    room_id: "!space1:example.org".into(),
+                    name: Some("Team Space".into()),
+                    sorting_timestamp: 1500,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        st.chat.apply_sync_complete(sync);
+        st.chat.custom_folders = vec![
+            CustomFolder {
+                tag: "u.work".into(),
+                name: "Work".into(),
+                space_id: String::new(),
+            },
+            CustomFolder {
+                tag: "u.family".into(),
+                name: "Family".into(),
+                space_id: String::new(),
+            },
+            CustomFolder {
+                tag: "u.projects".into(),
+                name: "Projects".into(),
+                space_id: String::new(),
+            },
+            CustomFolder {
+                tag: "u.archive".into(),
+                name: "Archive".into(),
+                space_id: String::new(),
+            },
+        ];
+        st
+    }
+
+    #[test]
+    fn context_menus_stay_within_viewport_across_short_and_tall_windows() {
+        let cases: &[((f32, f32), [f32; 2])] = &[
+            ((640.0, 460.0), [140.0, 88.0]),
+            ((640.0, 460.0), [140.0, 410.0]),
+            ((640.0, 460.0), [610.0, 220.0]),
+            ((820.0, 560.0), [150.0, 100.0]),
+            ((820.0, 560.0), [790.0, 520.0]),
+            ((1200.0, 800.0), [180.0, 120.0]),
+            ((1200.0, 800.0), [180.0, 760.0]),
+        ];
+
+        for &(viewport, anchor) in cases {
+            for (modal, card_key, scroll_key) in [
+                (
+                    ActiveModal::RoomMenu {
+                        room_id: "!room1:example.org".into(),
+                    },
+                    "room-menu-modal",
+                    "room-menu-scroll",
+                ),
+                (
+                    ActiveModal::MessageMenu {
+                        room_id: "!room1:example.org".into(),
+                        event_id: "$ev1".into(),
+                        selected_text: Some("Hello".into()),
+                        target_bundle_item: false,
+                    },
+                    "msg-menu-modal",
+                    "msg-menu-scroll",
+                ),
+                (
+                    ActiveModal::SpaceMenu {
+                        space_id: "!space1:example.org".into(),
+                    },
+                    "space-menu-modal",
+                    "space-menu-scroll",
+                ),
+            ] {
+                let mut st = state_with_folders_and_room();
+                st.window_width = viewport.0;
+                st.context_anchor = Some(anchor);
+                st.active_modal = Some(modal);
+
+                let mut rt = Runtime::new(st, crate::view, viewport, Env::new(true, 1.0));
+                rt.frame(0.0);
+
+                let els = rt.elements();
+                let card = els
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some(card_key))
+                    .unwrap_or_else(|| {
+                        panic!("missing {card_key} for vp={viewport:?} anchor={anchor:?}")
+                    });
+                let scroll = els
+                    .iter()
+                    .find(|e| e.key.as_deref() == Some(scroll_key))
+                    .unwrap_or_else(|| {
+                        panic!("missing {scroll_key} for vp={viewport:?} anchor={anchor:?}")
+                    });
+
+                let [x, y, w, h] = card.rect;
+                assert!(
+                    x >= 0.0 && x + w <= viewport.0 + 0.5,
+                    "{card_key} overflows X in vp={viewport:?} anchor={anchor:?}: rect={:?}",
+                    card.rect
+                );
+                assert!(
+                    y >= 0.0 && y + h <= viewport.1 + 0.5,
+                    "{card_key} overflows Y in vp={viewport:?} anchor={anchor:?}: rect={:?}",
+                    card.rect
+                );
+                assert!(
+                    scroll.rect[1] + scroll.rect[3] <= y + h + 0.5,
+                    "{scroll_key} overflows its card in vp={viewport:?}: scroll={:?} card={:?}",
+                    scroll.rect,
+                    card.rect
+                );
+            }
+        }
+    }
 }
